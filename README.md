@@ -7,7 +7,7 @@ Authway Server runs WireGuard servers in Docker, on any Linux host, and puts a l
 server reach nothing but a login page until their user logs in with a password, and optionally the code of an
 authenticator app. It has a web UI for the administrators.
 
-![The panel of a server in the web UI: its settings, and its peers with their state, connected and logged in, their public IPs and their traffic](docs/screenshots/servers.png)
+![A server's page in the web UI: its settings, then its peers with their status, their devices, their public IPs and their traffic, and a new device waiting for approval](docs/screenshots/servers.png)
 
 ## A copied configuration file isn't enough
 
@@ -44,16 +44,20 @@ Step by step: [Connect a device](docs/first-steps.md#connect-a-device).
 
 | | |
 |---|---|
-| [<img src="docs/screenshots/login.png" alt="The login page, in the browser of a peer: username, password" width="420">](docs/screenshots/login.png) | [<img src="docs/screenshots/peer-access.png" alt="The form of a peer: it reaches only some of the networks of its server, here one address" width="420">](docs/screenshots/peer-access.png) |
-| **The login page**, that a peer reaches before anything else | **Access rules**: a peer reaches only the addresses you choose |
-| [<img src="docs/screenshots/server-login.png" alt="The form of a server: the lock of the session to the public IP of the login, the detection of copies, device binding" width="420">](docs/screenshots/server-login.png) | [<img src="docs/screenshots/activity.png" alt="The events of the peers: a configuration used by two devices, sessions paused, a failed login" width="420">](docs/screenshots/activity.png) |
-| **Copied configurations**: the lock to the IP of the login, the detection, device binding | **Events**: a file used by two devices, its session paused, a failed login |
-| [<img src="docs/screenshots/connections.png" alt="The connection history: each peer, from which public IP, since when, for how long, how many bytes" width="420">](docs/screenshots/connections.png) | [<img src="docs/screenshots/import.png" alt="The import of users from a CSV file: each row checked before anything is added, a user already there skipped" width="420">](docs/screenshots/import.png) |
-| **Connections**: who connected, from where, how long, how much | **Import**: users from a CSV file, every row checked first |
-| [<img src="docs/screenshots/system.png" alt="The History tab of the System page: the processors, the memory and the network of the host over 15 minutes" width="420">](docs/screenshots/system.png) | [<img src="docs/screenshots/users.png" alt="The users: their authenticator, their peers, logged in or not" width="420">](docs/screenshots/users.png) |
-| **System**: the checks, the resources and their history, the log | **Users**, their authenticators and their peers |
+| [<img src="docs/screenshots/login.png" alt="The VPN login page in a peer's browser: username and password" width="420">](docs/screenshots/login.png) | [<img src="docs/screenshots/peer-access.png" alt="A peer's form: it reaches one address on TCP 3389, a name on TCP 443, and a network on TCP 80 and 443 and ping" width="420">](docs/screenshots/peer-access.png) |
+| **The login page**: all a peer reaches until its user logs in | **Access rules**: addresses, networks and names, down to the port |
+| [<img src="docs/screenshots/device-approval.png" alt="An administrator is asked to approve a new laptop for a peer, with the public IP it logged in from" width="420">](docs/screenshots/device-approval.png) | [<img src="docs/screenshots/sites-by-name.png" alt="A peer of a server without networks: it reaches crm.example.com and every name under example.net, nothing else" width="420">](docs/screenshots/sites-by-name.png) |
+| **Device approval**: a new computer waits until an administrator approves it | **Sites by name**: a server with no networks, for a few internet sites only |
+| [<img src="docs/screenshots/server-login.png" alt="A server's form: each session locked to its login IP, two devices detected, device binding, and the help for approving new devices" width="420">](docs/screenshots/server-login.png) | [<img src="docs/screenshots/activity.png" alt="The events: an administrator's logins, a device waiting for approval, a configuration used by two devices, a session paused and resumed" width="420">](docs/screenshots/activity.png) |
+| **Shared configurations**: the lock to the login IP, two devices detected, device binding | **Events**: logins, devices, copied configurations, and every change made |
+| [<img src="docs/screenshots/flow-logs.png" alt="The flow logs: for each hour, which peer reached which address, name and port, how many connections and how many bytes" width="420">](docs/screenshots/flow-logs.png) | [<img src="docs/screenshots/connections.png" alt="The connection history: each peer, from which public IP, since when, for how long, how many bytes" width="420">](docs/screenshots/connections.png) |
+| **Flow logs**: which addresses, names and ports each peer reached | **Connections**: who connected, from where, how long, how much |
+| [<img src="docs/screenshots/users.png" alt="The users: their authenticators, their peers, logged in or not, and the ones from Active Directory" width="420">](docs/screenshots/users.png) | [<img src="docs/screenshots/active-directory.png" alt="The Active Directory settings: two domain controllers over LDAPS, the VPN users group, and the last sync" width="420">](docs/screenshots/active-directory.png) |
+| **Users**, their authenticators and their peers | **Active Directory**: the members of a group, with their Windows passwords |
+| [<img src="docs/screenshots/import.png" alt="Users from CSV rows, checked before the import: three ready to add, and one that already exists, skipped" width="420">](docs/screenshots/import.png) | [<img src="docs/screenshots/system.png" alt="The System page: every check passes, with the host's processors, memory, disk and network" width="420">](docs/screenshots/system.png) |
+| **Import**: users from a CSV file, every row checked first | **System**: checks for the most common problems, and the host's resources |
 
-The screenshots show a demo: the users, the peers and the addresses are made up.
+The screenshots show a demo: the users, peers, addresses and host figures are made up.
 
 ## What it does
 

@@ -52,6 +52,8 @@ server can add more:
   right password and code, then waits until an administrator approves it, seeing its name and public IP. Someone with
   a copy of the file and the password can't enroll their own computer before the user.
 
+![A new laptop waits for approval: the administrator sees its name and the public IP it logged in from](screenshots/device-approval.png)
+
 ## Networks
 
 - **What the peers reach**: the networks you list for each server, your LAN for example, or everything for a peer
@@ -81,6 +83,8 @@ server can add more:
 - **Traffic between peers**: off by default. For each server, its peers can reach each other, and the peers of the
   other servers you choose, one way. With a login, both peers must be logged in.
 
+![A peer's access rules: one address on TCP 3389, a name on TCP 443, and a network on TCP 80 and 443 and ping](screenshots/peer-access.png)
+
 ## What you can see
 
 - **Who is logged in now**, the history of the logins, and the **connection history** of every peer, with a login or
@@ -98,6 +102,8 @@ server can add more:
   the history of the last 24 hours of the processors, the memory and the traffic of each interface; the network
   interfaces; the disks, the host and Authway Server; and the latest lines of the log. A dot on a tab says it has a
   warning or an error.
+
+![The flow logs: for each hour, which peer reached which address, name and port, how many connections and how many bytes](screenshots/flow-logs.png)
 
 ## Administration
 

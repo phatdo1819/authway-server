@@ -47,6 +47,8 @@ yet.
 5. Open **Users**. Members of the group appear, marked *From Active Directory*. Set up an authenticator for each one
    if your servers require a code, then give each user a peer on the servers they use, as for any user.
 
+![The Active Directory tab of the settings: two domain controllers over LDAPS, the VPN users group, and the last sync](screenshots/active-directory.png)
+
 ## What the sync does
 
 The sync runs every 15 minutes by default (5 to 1440 in the settings). You can also click **Sync now**.
