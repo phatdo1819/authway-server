@@ -13,6 +13,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/phatdo1819/authway-server/internal/english"
 	"github.com/phatdo1819/authway-server/internal/peerconf"
 	"github.com/phatdo1819/authway-server/internal/store"
 )
@@ -336,7 +337,7 @@ func (s *Service) DeleteServer(by Actor, id int64) error {
 	s.log.Info("server deleted", "name", server.Name, "interface", server.Interface)
 	detail := ""
 	if len(peers) > 0 {
-		detail = fmt.Sprintf("with its %d peers", len(peers))
+		detail = "with its " + english.Count(len(peers), "peer")
 	}
 	s.changeLocked(by, store.Event{Kind: "server_deleted", ServerName: server.Name, Detail: detail})
 	s.applyLocked()

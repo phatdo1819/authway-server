@@ -244,7 +244,7 @@ func TestChecks(t *testing.T) {
 	m.Sample()
 	yes, no := true, false
 	probe.details = Details{
-		ClockSynced: &yes, IPForward: &yes, Conntrack: 10, ConntrackMax: 1000, Load: [3]float64{1, 1, 1},
+		ClockSynced: &yes, IPForward: &yes, Conntrack: 1234, ConntrackMax: 262144, Load: [3]float64{1, 1, 1},
 		Interfaces: []InterfaceInfo{{Name: "eth0", Up: true}, {Name: "wg0", Up: true}, {Name: "wg1", Up: true}},
 		Disks:      []Disk{{Name: "data", Total: 100 << 30, Used: 40 << 30, Available: 55 << 30, Inodes: 1000, InodesFree: 900}},
 	}
@@ -258,6 +258,9 @@ func TestChecks(t *testing.T) {
 		check.Detail != "wg0 (Office), wg1 (Lab)." {
 		t.Errorf("interfaces: %+v", check)
 	}
+	if check := checkOf(t, m.Snapshot(good).Checks, "conntrack"); check.Detail != "1,234 of 262,144 entries." {
+		t.Errorf("conntrack: %+v", check)
+	}
 
 	// everything wrong
 	probe.details = Details{
@@ -265,7 +268,7 @@ func TestChecks(t *testing.T) {
 		Interfaces: []InterfaceInfo{{Name: "eth0", Up: true}, {Name: "wg0", Up: false}},
 		Disks: []Disk{
 			{Name: "data", Total: 100 << 30, Used: 96 << 30, Available: 3 << 30, Inodes: 1000, InodesFree: 900},
-			{Name: "system", Total: 100 << 30, Used: 50 << 30, Available: 50 << 30, Inodes: 1000, InodesFree: 10},
+			{Name: "system", Total: 100 << 30, Used: 50 << 30, Available: 50 << 30, Inodes: 6553600, InodesFree: 12000},
 		},
 		OwnMemoryLimit: 32 << 20,
 	}
@@ -286,7 +289,7 @@ func TestChecks(t *testing.T) {
 		t.Errorf("interfaces: %q", check.Detail)
 	}
 	if check := checkOf(t, list, "disk"); !strings.Contains(check.Detail, "The data folder: 3.0 GB available of 100 GB") ||
-		!strings.Contains(check.Detail, "only 10 files") {
+		!strings.Contains(check.Detail, "only 12,000 files can still be created") {
 		t.Errorf("disk: %q", check.Detail)
 	}
 	if check := checkOf(t, list, "log"); check.Title != "1 error in the log in the last hour" ||
@@ -578,6 +581,13 @@ func TestDirectoryChecks(t *testing.T) {
 			t.Errorf("without anything to say: %+v", check)
 		}
 	}
+	for members, want := range map[int]string{1: "The group has 1 member. ", 1500: "The group has 1,500 members. "} {
+		state := synced
+		state.Members = members
+		if check := checkOf(t, snapshot(state), "directory"); !strings.HasPrefix(check.Detail, want) {
+			t.Errorf("%d members: %q", members, check.Detail)
+		}
+	}
 	held := synced
 	held.Held = 7
 	if check := checkOf(t, snapshot(held), "directory"); check.Status != CheckWarning || check.Title != "An Active Directory sync is waiting for you" ||
@@ -621,8 +631,13 @@ func TestFlowChecks(t *testing.T) {
 	good := base
 	good.Flows = &FlowsState{Mode: "internal", Days: 90, Recording: true, Bytes: true, Rows: 1200, MaxRows: 1000000}
 	list := m.Snapshot(good).Checks
-	if check := checkOf(t, list, "flows"); check.Status != CheckOK || check.Detail != "Of internal traffic, kept 90 days: 1200 rows of at most 1000000." {
+	if check := checkOf(t, list, "flows"); check.Status != CheckOK || check.Detail != "Of internal traffic, kept 90 days: 1,200 rows of at most 1,000,000." {
 		t.Errorf("recording: %+v", check)
+	}
+	single := base
+	single.Flows = &FlowsState{Mode: "all", Days: 1, Recording: true, Bytes: true, Rows: 1, MaxRows: 1000000}
+	if check := checkOf(t, m.Snapshot(single).Checks, "flows"); check.Detail != "Of all traffic, kept 1 day: 1 row of at most 1,000,000." {
+		t.Errorf("a day, a row: %q", check.Detail)
 	}
 	for _, check := range list {
 		if check.ID == "flows_bytes" || check.ID == "flows_lost" || check.ID == "flows_full" {
@@ -641,6 +656,28 @@ func TestFlowChecks(t *testing.T) {
 	}
 	if check := checkOf(t, list, "flows"); check.Detail != "Conntrack: can't open netlink. Authway Server tries again every 30 seconds." {
 		t.Errorf("stopped: %q", check.Detail)
+	}
+	if check := checkOf(t, list, "flows_lost"); check.Detail != "Since Authway Server started, the kernel dropped connection events 2 times and 5 rows didn't fit. "+
+		"Those connections are missing from Activity › Flows." {
+		t.Errorf("lost: %q", check.Detail)
+	}
+	if check := checkOf(t, list, "flows_full"); !strings.HasPrefix(check.Detail, "950,000 of 1,000,000 rows. ") {
+		t.Errorf("full: %q", check.Detail)
+	}
+	for _, test := range []struct {
+		lost, dropped uint64
+		detail        string
+	}{
+		{1, 0, "Since Authway Server started, the kernel dropped connection events 1 time. "},
+		{0, 1, "Since Authway Server started, 1 row didn't fit. "},
+		{12000, 3456, "Since Authway Server started, the kernel dropped connection events 12,000 times and 3,456 rows didn't fit. "},
+	} {
+		missed := base
+		missed.Flows = &FlowsState{Mode: "internal", Days: 90, Recording: true, Bytes: true, Lost: test.lost, Dropped: test.dropped,
+			MaxRows: 1000000}
+		if check := checkOf(t, m.Snapshot(missed).Checks, "flows_lost"); !strings.HasPrefix(check.Detail, test.detail) {
+			t.Errorf("lost %d, dropped %d: %q", test.lost, test.dropped, check.Detail)
+		}
 	}
 	starting := base
 	starting.Flows = &FlowsState{Mode: "internal", Days: 90, Bytes: true, MaxRows: 1000000}

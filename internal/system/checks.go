@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/phatdo1819/authway-server/internal/english"
 )
 
 // The checks of what goes wrong most: each one ok, warning, error, or unknown when it can't be read.
@@ -228,19 +230,14 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 			add("directory", CheckError, "Can't sync with Active Directory",
 				capitalize(d.Error)+". Authway Server tries again at the next sync. Until then, changes in Active Directory don't reach its users.")
 		case d.Held > 0:
-			users := fmt.Sprintf("%d users", d.Held)
 			add("directory", CheckWarning, "An Active Directory sync is waiting for you",
-				"It would disable "+users+" at once, so it disabled no one. Check them in Settings › Active Directory, and confirm there if it's right.")
+				"It would disable "+english.Count(d.Held, "user")+" at once, so it disabled no one. Check them in Settings › Active Directory, and confirm there if it's right.")
 		default:
-			members := fmt.Sprintf("%d members", d.Members)
-			if d.Members == 1 {
-				members = "1 member"
-			}
 			synced := "Just synced."
 			if age := now.Sub(d.At); age >= time.Second {
 				synced = "Last synced " + ageText(age) + " ago."
 			}
-			add("directory", CheckOK, "Synced with Active Directory", "The group has "+members+". "+synced)
+			add("directory", CheckOK, "Synced with Active Directory", "The group has "+english.Count(d.Members, "member")+". "+synced)
 		}
 		if len(d.Unanswered) > 0 {
 			add("directory_servers", CheckWarning, "A domain controller doesn't answer",
@@ -275,20 +272,26 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 			add("flows", CheckUnknown, "Flow logs are starting", "They start recording within a few seconds.")
 		default:
 			add("flows", CheckOK, "Recording flow logs",
-				fmt.Sprintf("Of %s, kept %d days: %d rows of at most %d.", what, f.Days, f.Rows, f.MaxRows))
+				"Of "+what+", kept "+english.Count(f.Days, "day")+": "+english.Count(f.Rows, "row")+" of at most "+english.Number(f.MaxRows)+".")
 		}
 		if !f.Bytes {
 			add("flows_bytes", CheckWarning, "Flow logs can't count bytes",
 				"The kernel doesn't count the bytes of each connection. Add net.netfilter.nf_conntrack_acct=1 to the sysctls of the authway-server service, as compose.yaml has it, then recreate the container.")
 		}
 		if f.Lost > 0 || f.Dropped > 0 {
+			var missed []string
+			if f.Lost > 0 {
+				missed = append(missed, "the kernel dropped connection events "+english.Count(f.Lost, "time"))
+			}
+			if f.Dropped > 0 {
+				missed = append(missed, english.Count(f.Dropped, "row")+" didn't fit")
+			}
 			add("flows_lost", CheckWarning, "Flow logs missed some connections",
-				fmt.Sprintf("Since Authway Server started, the kernel dropped connection events %d times and %d rows didn't fit. Those connections are missing from Activity › Flows.",
-					f.Lost, f.Dropped))
+				"Since Authway Server started, "+strings.Join(missed, " and ")+". Those connections are missing from Activity › Flows.")
 		}
 		if f.MaxRows > 0 && f.Rows >= f.MaxRows*9/10 {
 			add("flows_full", CheckWarning, "Flow logs are nearly full",
-				fmt.Sprintf("%d of %d rows. The oldest hours go first: keep fewer days, or record internal traffic only.", f.Rows, f.MaxRows))
+				english.Number(f.Rows)+" of "+english.Number(f.MaxRows)+" rows. The oldest hours go first: keep fewer days, or record internal traffic only.")
 		}
 	}
 
@@ -321,7 +324,7 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 		text := fmt.Sprintf("%s: %s available of %s", diskName(disk), bytesText(disk.Available), bytesText(disk.Total))
 		if disk.Inodes > 0 && percent(disk.InodesFree, disk.Inodes) < NoSpace {
 			status = worse(status, CheckWarning)
-			text += fmt.Sprintf(", but only %d files can still be created", disk.InodesFree)
+			text += ", but only " + english.Count(disk.InodesFree, "file") + " can still be created"
 		}
 		diskDetails = append(diskDetails, text)
 		diskStatus = worse(diskStatus, status)
@@ -358,7 +361,7 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 	}
 
 	if processors := s.Host.Processors; processors > 0 {
-		detail := fmt.Sprintf("Load %.2f over 5 minutes, across %s.", s.Host.Load[1], plural(processors, "processor"))
+		detail := fmt.Sprintf("Load %.2f over 5 minutes, across %s.", s.Host.Load[1], english.Count(processors, "processor"))
 		if s.Host.Load[1] > Overload*float64(processors) {
 			add("processors", CheckWarning, "The processors are overloaded", detail+" Programs are waiting for CPU time, which slows down the VPN.")
 		} else {
@@ -368,7 +371,7 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 
 	if s.Conntrack.Max > 0 {
 		used := percent(uint64(s.Conntrack.Count), uint64(s.Conntrack.Max))
-		detail := fmt.Sprintf("%d of %d entries.", s.Conntrack.Count, s.Conntrack.Max)
+		detail := english.Number(s.Conntrack.Count) + " of " + english.Number(s.Conntrack.Max) + " entries."
 		switch {
 		case used > ConntrackFull:
 			add("conntrack", CheckError, "The connection tracking table is almost full",
@@ -414,7 +417,7 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 		if runes := []rune(detail); len(runes) > 300 {
 			detail = string(runes[:297]) + "..."
 		}
-		add("log", CheckWarning, plural(count, "error")+" in the log in the last hour", detail)
+		add("log", CheckWarning, english.Count(count, "error")+" in the log in the last hour", detail)
 	}
 	return list
 }
@@ -440,13 +443,6 @@ func percent(part, whole uint64) float64 {
 		return 0
 	}
 	return float64(part) / float64(whole) * 100
-}
-
-func plural(count int, noun string) string {
-	if count == 1 {
-		return "1 " + noun
-	}
-	return fmt.Sprintf("%d %ss", count, noun)
 }
 
 func serversAre(names []string) string {

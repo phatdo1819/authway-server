@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+
+	"github.com/phatdo1819/authway-server/internal/english"
 )
 
 // How the connection to the domain controllers is encrypted. There's no plain LDAP: the passwords cross it.
@@ -154,7 +156,7 @@ func (cfg Config) members(conn *ldap.Conn) (Group, error) {
 		return Group{}, fmt.Errorf("can't search the directory: %w", err)
 	}
 	if len(result.Entries) > MaxMembers {
-		return Group{}, fmt.Errorf("the group has more than %d members", MaxMembers)
+		return Group{}, fmt.Errorf("the group has more than %s members", english.Number(MaxMembers))
 	}
 	group := Group{Members: make([]User, 0, len(result.Entries))}
 	for _, entry := range result.Entries {

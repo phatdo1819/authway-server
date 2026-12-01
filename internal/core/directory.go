@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/phatdo1819/authway-server/internal/directory"
+	"github.com/phatdo1819/authway-server/internal/english"
 	"github.com/phatdo1819/authway-server/internal/store"
 	"github.com/phatdo1819/authway-server/internal/system"
 )
@@ -492,11 +493,7 @@ func (s *Service) SyncDirectory(by Actor, confirm int) (DirectoryStatus, error) 
 		}
 	case previous.Failures > 0:
 		s.log.Info("synced with Active Directory again")
-		syncs := "1 failed sync"
-		if previous.Failures > 1 {
-			syncs = fmt.Sprintf("%d failed syncs", previous.Failures)
-		}
-		s.changeLocked(syncer, store.Event{Kind: "directory_restored", Detail: "after " + syncs})
+		s.changeLocked(syncer, store.Event{Kind: "directory_restored", Detail: "after " + english.Count(previous.Failures, "failed sync")})
 	}
 	if len(status.Held) > 0 && !slices.Equal(status.Held, previous.Held) {
 		s.log.Warn("an Active Directory sync would disable many users at once, so it disabled none: an administrator confirms in the settings",
@@ -505,7 +502,7 @@ func (s *Service) SyncDirectory(by Actor, confirm int) (DirectoryStatus, error) 
 	}
 	if confirm > 0 && status.Disabled > 0 && len(previous.Held) > 0 {
 		s.changeLocked(by, store.Event{Kind: "directory_confirmed",
-			Detail: fmt.Sprintf("disabled %d users that a sync had held", status.Disabled)})
+			Detail: "disabled " + english.Count(status.Disabled, "user") + " that a sync had held"})
 	}
 	if status.Added+status.Updated+status.Disabled > 0 {
 		s.log.Info("synced with Active Directory", "members", status.Members, "added", status.Added,
@@ -521,7 +518,8 @@ func heldDetail(held []string, members int) string {
 	if len(held) > 10 {
 		names += ", …"
 	}
-	return fmt.Sprintf("would disable %d users at once, with %d members left in the group: %s", len(held), members, names)
+	return fmt.Sprintf("would disable %s at once, with %s left in the group: %s", english.Count(len(held), "user"),
+		english.Count(members, "member"), names)
 }
 
 // applyDirectoryLocked makes the users of the directory match the members of the group. Past the limit of

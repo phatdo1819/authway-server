@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/phatdo1819/authway-server/internal/english"
 	"github.com/phatdo1819/authway-server/internal/store"
 )
 
@@ -165,7 +166,7 @@ func (s *Service) SetSettings(by Actor, input SettingsInput) (Settings, error) {
 	}
 	if input.HistoryDays != nil && *input.HistoryDays != before.HistoryDays {
 		values["history_days"] = strconv.Itoa(*input.HistoryDays)
-		changes = append(changes, fmt.Sprintf("history kept %d days, was %d", *input.HistoryDays, before.HistoryDays))
+		changes = append(changes, "history kept "+english.Count(*input.HistoryDays, "day")+", was "+english.Number(before.HistoryDays))
 	}
 	if input.AdminRememberDays != nil && *input.AdminRememberDays != before.AdminRememberDays {
 		values[metaRememberDays] = strconv.Itoa(*input.AdminRememberDays)

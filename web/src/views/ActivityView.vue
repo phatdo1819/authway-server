@@ -344,8 +344,8 @@ const caption = 'mb-1 block text-xs font-medium text-slate-500 dark:text-slate-4
           @click="tab = entry.id"
         >
           {{ entry.label }}
-          <UiBadge v-if="entry.id === 'sessions'" tone="sky">{{ sessions.length }}</UiBadge>
-          <UiBadge v-if="entry.id === 'alerts' && alerts.length" tone="red">{{ alerts.length }}</UiBadge>
+          <UiBadge v-if="entry.id === 'sessions'" tone="sky">{{ sessions.length.toLocaleString() }}</UiBadge>
+          <UiBadge v-if="entry.id === 'alerts' && alerts.length" tone="red">{{ alerts.length.toLocaleString() }}</UiBadge>
         </button>
       </nav>
     </div>

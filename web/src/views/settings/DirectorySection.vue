@@ -160,7 +160,7 @@ const status = computed(() => view.value?.status)
 
 // a few names of a long list, and how many others
 function some(names: string[], count = 20): string {
-  return names.length > count ? `${names.slice(0, count).join(', ')} and ${names.length - count} more` : names.join(', ')
+  return names.length > count ? `${names.slice(0, count).join(', ')} and ${(names.length - count).toLocaleString()} more` : names.join(', ')
 }
 
 // a sync held too many users at once: an Administrator confirms that many, after checking them
@@ -208,7 +208,7 @@ const passwordState = computed(() => {
 })
 
 function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? '' : 's'}`
+  return `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 }
 
 const summary = computed(() => {
@@ -217,9 +217,9 @@ const summary = computed(() => {
     return ''
   }
   const changes = [
-    s.added && `${s.added} added`,
-    s.updated && `${s.updated} updated`,
-    s.disabled && `${s.disabled} disabled`,
+    s.added && `${s.added.toLocaleString()} added`,
+    s.updated && `${s.updated.toLocaleString()} updated`,
+    s.disabled && `${s.disabled.toLocaleString()} disabled`,
   ].filter(Boolean)
   return `The group has ${plural(s.members, 'member')}. ${changes.length ? changes.join(', ') + '.' : 'No changes.'}`
 })
@@ -351,7 +351,7 @@ function reason(skip: DirectorySkip): string {
       <UiNotice v-if="error" tone="error">{{ error }}</UiNotice>
       <UiNotice v-if="test && test.error" tone="error" title="Couldn't read the group">{{ sentence(test.error) }}.</UiNotice>
       <UiNotice v-else-if="test" tone="info" title="Connected">
-        The group has {{ plural(test.members, 'member') }}<template v-if="test.disabled">, {{ test.disabled }} of them
+        The group has {{ plural(test.members, 'member') }}<template v-if="test.disabled">, {{ test.disabled.toLocaleString() }} of them
         disabled</template><template v-if="test.sample.length">, including {{ test.sample.join(', ') }}</template>.
         Nothing was changed.
       </UiNotice>
@@ -373,7 +373,7 @@ function reason(skip: DirectorySkip): string {
       <UiNotice v-if="status?.error" tone="error" title="The latest sync failed">
         <p class="break-words whitespace-pre-line">{{ sentence(status.error) }}.</p>
         <p class="mt-1">
-          <template v-if="status.failures > 1">It has failed {{ status.failures }} times in a row, since {{ dateTime(status.failing_since) }}. </template>
+          <template v-if="status.failures > 1">It has failed {{ status.failures.toLocaleString() }} times in a row, since {{ dateTime(status.failing_since) }}. </template>
           Users already added keep their access, and the next sync tries again within 5 minutes.
         </p>
       </UiNotice>

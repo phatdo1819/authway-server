@@ -238,11 +238,14 @@ async function rejectDevice(peer: Peer) {
 }
 
 async function deleteServer() {
-  const ok = await confirm(
-    `Delete ${props.server.name}?`,
-    `Its ${props.server.peers} peers will also be deleted, and their configuration files will stop working. This can't be undone.`,
-    'Delete server',
-  )
+  const peers = props.server.peers
+  const lost =
+    peers === 0
+      ? ''
+      : peers === 1
+        ? 'Its peer will also be deleted, and its configuration file will stop working. '
+        : `Its ${peers.toLocaleString()} peers will also be deleted, and their configuration files will stop working. `
+  const ok = await confirm(`Delete ${props.server.name}?`, `${lost}This can't be undone.`, 'Delete server')
   if (!ok) {
     return
   }
@@ -404,8 +407,8 @@ async function copyKey() {
             </UiBadge>
           </div>
           <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {{ server.connected }} of {{ server.peers }} peers connected<template v-if="gated">
-              · {{ server.sessions }} logged in</template
+            {{ server.connected.toLocaleString() }} of {{ server.peers.toLocaleString() }} peers connected<template v-if="gated">
+              · {{ server.sessions.toLocaleString() }} logged in</template
             >
           </p>
         </div>
@@ -553,11 +556,11 @@ async function copyKey() {
         {{
           pendingPeers.length === 1
             ? `A new device is waiting for approval: ${pendingPeers[0].device?.name || 'an unnamed device'} for ${pendingPeers[0].name}. Approve or reject it in the Device column.`
-            : `${pendingPeers.length} new devices are waiting for approval. Approve or reject them in the Device column.`
+            : `${pendingPeers.length.toLocaleString()} new devices are waiting for approval. Approve or reject them in the Device column.`
         }}
       </UiNotice>
       <UiNotice v-if="withoutUser && canManage()" tone="warning" class="mt-4">
-        {{ withoutUser === 1 ? "1 peer has no user, so it can't log in." : `${withoutUser} peers have no user, so they can't log in.` }}
+        {{ withoutUser === 1 ? "1 peer has no user, so it can't log in." : `${withoutUser.toLocaleString()} peers have no user, so they can't log in.` }}
         Assign a user with Edit, in the peer's menu.
       </UiNotice>
       <UiEmpty

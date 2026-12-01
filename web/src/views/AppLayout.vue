@@ -210,7 +210,7 @@ async function logout() {
           The sync has failed since {{ dateTime(status.directory.failing_since ?? 0) }}. {{ sentence(status.directory.error) }}.
         </p>
         <p v-if="status.directory.held" :class="{ 'mt-1.5': status.directory.error }">
-          A sync would disable {{ status.directory.held }} users at once, so it disabled no one. Check that they really
+          A sync would disable {{ status.directory.held.toLocaleString() }} users at once, so it disabled no one. Check that they really
           left the group before you confirm it.
         </p>
         <p v-if="status.directory.password_expires" :class="{ 'mt-1.5': status.directory.error || status.directory.held }">

@@ -30,6 +30,8 @@
 - `internal/hostroute`: the route through the Docker host to the tunnels of the routed servers on a Docker bridge.
 - `internal/secret`: the password hashes and the random tokens.
 - `internal/totp`: the codes of the authenticator apps (RFC 6238).
+- `internal/english`: the counts in the texts, with a comma every three digits (`1,000,000`), and the noun in the
+  plural unless the count is 1.
 
 ## The network of the container
 

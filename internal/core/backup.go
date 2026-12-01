@@ -14,6 +14,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/phatdo1819/authway-server/internal/backup"
+	"github.com/phatdo1819/authway-server/internal/english"
 	"github.com/phatdo1819/authway-server/internal/secret"
 	"github.com/phatdo1819/authway-server/internal/store"
 	"github.com/phatdo1819/authway-server/internal/totp"
@@ -185,15 +186,8 @@ type BackupSummary struct {
 }
 
 func (b *BackupSummary) text() string {
-	return fmt.Sprintf("%s, %s, %s, %s", count(b.Servers, "server"), count(b.Peers, "peer"), count(b.Users, "user"),
-		count(b.Administrators, "administrator"))
-}
-
-func count(n int, thing string) string {
-	if n == 1 {
-		return "1 " + thing
-	}
-	return fmt.Sprintf("%d %ss", n, thing)
+	return fmt.Sprintf("%s, %s, %s, %s", english.Count(b.Servers, "server"), english.Count(b.Peers, "peer"),
+		english.Count(b.Users, "user"), english.Count(b.Administrators, "administrator"))
 }
 
 // restorePlan is a backup checked, ready to replace the configuration

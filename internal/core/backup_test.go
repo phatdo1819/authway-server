@@ -102,6 +102,9 @@ func TestBackupRestore(t *testing.T) {
 	if err := f.s.DeleteServer(testActor, lab.ID); err != nil {
 		t.Fatal(err)
 	}
+	if e := f.lastEvent("server_deleted"); e.Detail != "with its 1 peer" {
+		t.Errorf("server_deleted: %q", e.Detail)
+	}
 	if _, err := f.s.CreateUser(testActor, UserInput{Username: "bob", Password: "A much longer one 1"}); err != nil {
 		t.Fatal(err)
 	}
