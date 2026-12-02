@@ -18,3 +18,12 @@ authway-server -fake-network -admin-tls=false -admin-listen 127.0.0.1:8443 -data
 
 `-dev-peer` makes the requests to the login page of this computer (`http://127.0.0.1:8181/`) count as coming from a
 peer address. How it works inside: [docs/design.md](design.md).
+
+The checks of every push and pull request (`.github/workflows/test.yml`) run the tests with the race detector, which
+needs a C compiler and isn't on every platform (not on Windows on ARM), and look for known vulnerabilities with the Go
+of the Dockerfile:
+
+```sh
+go test -race ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+```

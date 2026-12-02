@@ -54,8 +54,24 @@
 
 ## Data, backups and history
 
-- **The data** is in `./data`: the database `authway.db` (the keys of the servers and of the peers, the users, the
-  devices, the history) and the certificate. Keep it private.
+- **The data** is in `./data`: the database `authway.db` and the certificate, with the users, the devices and the
+  history. Keep the folder private, and its copies too: a backup of the host, or a snapshot of its virtual machine,
+  holds the same.
+- **The secrets in the database** are encrypted with the key `AUTHWAY_SECRETS_KEY` in `.env`, apart from the data
+  folder: the private keys of the servers and of the peers, their preshared keys, the secrets of the authenticators
+  and the password of the Active Directory service account. A copy of the data folder without the key gives none of
+  them. `install.sh` makes the key once; by hand, add `AUTHWAY_SECRETS_KEY=` and the output of
+  `head -c 32 /dev/urandom | base64` to `.env`, then run `docker compose up -d`. Authway Server encrypts the secrets
+  as it starts, and from then on it starts only with that key:
+  - **Keep a copy of the key** away from this host, with the passphrase of your backups for example. Without it the
+    database can't be used; an encrypted backup restores without it, on this host or a new one.
+  - **Copies made before the encryption** keep the secrets unencrypted: the `data/pre-upgrade-<date>` copies of
+    `install.sh` and `data/before-schema<N>-<date>`. The System page lists them: delete them once you won't go back
+    to the version of before.
+  - **Without a key**, Authway Server keeps the secrets unencrypted, as earlier versions did, and the System page
+    warns.
+  - **A lost key**: put it back from a copy of `.env`. Without one, start Authway Server with an empty data folder
+    and restore an encrypted backup: a new key doesn't open a database encrypted with another one.
 - **Backups**: **Settings > Backup and restore** downloads the whole configuration (servers and their keys, peers,
   users with their passwords and authenticators, the devices enrolled, administrators, settings) in a file encrypted
   with a passphrase that you choose, at least 12 characters. Keep the passphrase apart from the file: without it nobody can restore
@@ -88,7 +104,7 @@
   settings and the administrators. The last active Administrator can't be removed, demoted or disabled, and nobody
   changes their own role.
 - **A lost administrator password or authenticator**: another Administrator gives a new password or removes the
-  authenticator in **Administrators**. Without one, on the host:
+  authenticator in **Administrators**, so keep at least two Administrators. Without another one, on the host:
   `docker exec authway-server authway-server reset-admin-password [username]` prints a new password, changed at the
   next login, and `docker exec authway-server authway-server reset-admin-mfa [username]` removes the authenticator.
   Without a username, they act on the first Administrator.

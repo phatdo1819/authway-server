@@ -458,6 +458,16 @@ type State struct {
 	Directory *DirectoryState
 	// the flow logs, nil when they're off
 	Flows *FlowsState
+	// the encryption of the secrets in the database, nil for no check
+	Secrets *SecretsState
+}
+
+// SecretsState is the encryption of the secrets in the database.
+type SecretsState struct {
+	Encrypted bool
+	// the folders of the copies of the database made before the encryption, still there: they keep the secrets
+	// unencrypted
+	PlainCopies []string
 }
 
 // FlowsState is what the flow logs do.

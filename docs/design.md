@@ -10,7 +10,8 @@
   `before-schema<N>-<UTC date>/authway.db` next to it (`Migrated` says it, and the log); a database of a newer schema
   isn't opened at all. `authway-server schema [-data folder]` prints the schema of the version, or of the database in
   the folder without changing it: `install.sh` uses it to say when an upgrade changes the schema, and for
-  `--rollback`.
+  `--rollback`. The secrets in it are encrypted with a key kept apart: see
+  [The secrets in the database](#the-secrets-in-the-database).
 - `internal/core`: the checks, the changes, the logins and the sessions. Every change is applied at once: there is no
   configuration saved but not applied, so the gate always does what the database says.
 - `internal/network`: puts the configuration on the system. `Linux` uses the kernel WireGuard through wgctrl, `ip`
@@ -646,7 +647,8 @@ group, refuses a disabled one, then binds as the account with the password: neve
 takes as an anonymous bind. `data 775`, `532`/`773` and `533`/`701` in the error of Active Directory are a locked
 account, an expired password and a disabled account: `invalid_credentials` all the same, the reason in the event of the
 failed login; except an expired password (or one to change) with the right code, if the server asks for one:
-`password_expired`, which tells nothing to someone who doesn't have both. A user principal name logs in with the part
+`password_expired`, which tells nothing to someone who doesn't have both. A code already used for a login gets
+`invalid_credentials`; the answer doesn't use the code, so the user who changes the password at once logs in with it. A user principal name logs in with the part
 before the `@` too. A directory that doesn't answer, or turned off, answers `503 unavailable` and counts no failure. The
 failures of such a peer from any IPs but the one of its latest login lock it out after `DirectoryPeerFailures` (5)
 instead of 20: Active Directory sees at most 10 wrong passwords of a user in 15 minutes.
@@ -694,7 +696,9 @@ is then enough until the days run out, the setting gets shorter or off, or the p
 changes. An administrator keeps the latest 10; deleting the administrator or a restore deletes them. Each code works once; 5 wrong codes for an administrator, from
 any address, stop its codes for 15 minutes, so the password alone can't be used to try them all. A login counts
 before its password is checked, so logins sent at once can't pass these limits, and a login that works clears only
-the failures of its own username: an account of its own doesn't reset the guesses at another one. The logins of the
+the failures of its own username: an account of its own doesn't reset the guesses at another one. Once a minute, any
+login drops the addresses whose failures are all older than 15 minutes, so failures from many addresses don't add up
+in memory while nobody logs in. The logins of the
 web UI check one password at a time, taking turns with the imports at one slot of the hashing: a flood of them, even
 during an import, leaves the other slot to the logins of the VPN.
 
@@ -892,6 +896,36 @@ with other ids. Each session keeps the generation of the configuration at its lo
 the check of every request compares it in the same lock as the read of the administrator: a request of a session
 opened before the restore never runs as the administrator that has its id now.
 
+## The secrets in the database
+
+`internal/store/secrets.go` encrypts the secrets of the database with the key of `AUTHWAY_SECRETS_KEY`, 32 random
+bytes in base64 in `.env` (`install.sh` makes it once), apart from the data folder: `servers.private_key`,
+`peers.private_key`, `peers.preshared_key`, `users.totp_secret`, `admins.totp_secret`, and the meta value
+`directory`, the settings of Active Directory with the password of its service account. The server reads the key
+once and takes it out of its environment, like `AUTHWAY_ADMIN_PASSWORD`: the commands it starts don't get it.
+
+- **The encryption**: AES-256-GCM with a key derived from the one given (HKDF-SHA256), a random nonce for each
+  value, and the name of the column (`peers.private_key`, `meta.directory`) as additional data: a value moved to
+  another column doesn't decrypt. An encrypted value is `enc1:` and the base64 of the nonce and the ciphertext. An
+  empty value stays empty, so `totp_secret != ''` still finds the users with an authenticator, and the public keys,
+  the password hashes and the rest stay as they are.
+- **Where**: only in the store. The scans decrypt and the writes encrypt, so the core, the backups and the restores
+  see the secrets as they are: a backup has them inside its own encryption, and a restore encrypts them with the key
+  of the host it's restored on.
+- **The key check**: the meta value `secrets_key` is an HMAC-SHA256 of a known text, with another key derived from
+  the one given. Authway Server refuses to start with another key, or without one once the secrets are encrypted:
+  it says so in its log, and the reset commands say it too.
+- **The first start with a key** encrypts every secret still unencrypted, in one transaction, without touching the
+  versions or the dates of the rows, then writes the check. Then it rewrites the database file (`VACUUM`) and empties
+  the WAL (`wal_checkpoint(TRUNCATE)`): otherwise the values of before stay in the file, in its pages until a
+  checkpoint writes the new ones from the WAL, and in the free space of the pages after it. The meta value
+  `secrets_rewritten` notes the rewrite: a start that stopped before it rewrites at the next one. It also notes in `secrets_plain_copies` the folders next
+  to the database that hold a copy of it without the check (the `pre-upgrade-<date>` of `install.sh`,
+  `before-schema<N>-<date>`, `pre-rollback-<date>`), opened read-only: they keep the secrets unencrypted. The System
+  page warns about the ones still there.
+- **Without a key** the secrets stay unencrypted, as before, and the System page warns. Schema 15 changes no table:
+  it makes the versions of before refuse the database, rather than read the encrypted values as keys.
+
 ## The System page
 
 `internal/system` reads the host through a probe: `/proc` and `/sys` on Linux, made-up values elsewhere (the page
@@ -923,7 +957,8 @@ background, and refreshes at once when it's shown again.
   one: see [Routed servers](#routed-servers)), the clock, the
   disks (a warning under 10% free, an error under 5%, or under 5% of the inodes), the memory (the same, and 90% of
   the limit of the container), the load over 5 minutes above twice the processors, connection tracking (a warning
-  above 75%, an error above 90%) and the errors of the log in the last hour. The web UI compares the clock of the
+  above 75%, an error above 90%), the errors of the log in the last hour, and the encryption of the secrets in the
+  database with the copies made before it (see [The secrets in the database](#the-secrets-in-the-database)). The web UI compares the clock of the
   server with its own, from the time of the answer: past 30 seconds, the clock check is a warning.
 - **The log**: the logger writes to the standard output, the log of the container, and keeps the latest 500 lines
   and the latest 200 warnings and errors in memory, with their attributes as the text handler writes them. Nothing

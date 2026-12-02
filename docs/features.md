@@ -119,6 +119,9 @@ server can add more:
   refused instead of undoing it. The form then shows who changed what, takes their changes on the fields you didn't
   touch, keeps yours, and asks which to keep where you both changed the same field.
 - **Backup and restore** of the whole configuration, in a file encrypted with a passphrase.
+- **The secrets in the database encrypted**: the private keys, the secrets of the authenticators and the password of
+  the Active Directory service account, with a key kept in `.env`, apart from the data folder. A copy of the database
+  without the key gives none of them.
 - **HTTPS for the web UI** with a self-signed certificate made and renewed by itself, or your own.
 - **A locked-down container**: no right but `NET_ADMIN`, a read-only system, and nothing written outside `./data`. A
   health check shows in `docker ps`.

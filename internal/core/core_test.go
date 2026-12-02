@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -39,6 +40,10 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// the secrets encrypted, as with AUTHWAY_SECRETS_KEY: every test goes through the encryption
+	if _, err := db.UseSecretsKey(bytes.Repeat([]byte{7}, store.SecretsKeySize)); err != nil {
+		t.Fatal(err)
+	}
 	fake := network.NewFake()
 	clk := &clock{now: time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)}
 	timers := &[]func(){}

@@ -71,7 +71,8 @@ The screenshots show a demo: the users, peers, addresses and host figures are ma
 - A web UI for the users, the peers, who is logged in, the connection history, flow logs of which addresses and ports
   each peer reached, the alerts, every change made, and a System page that checks the host. Users in bulk from a CSV file, and two administrators can edit at once without
   undoing each other's changes.
-- Administrators with roles and authenticator apps, a password policy, and backups encrypted with a passphrase.
+- Administrators with roles and authenticator apps, a password policy, backups encrypted with a passphrase, and the
+  keys and secrets in the database encrypted with a key kept apart from it.
 
 All of it: [Features](docs/features.md).
 

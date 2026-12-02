@@ -248,8 +248,9 @@ func (s *Service) Login(address netip.Addr, host string, request LoginRequest) A
 	// Active Directory says the password is right, and has to be changed. The user is told so, once the code is right
 	// too: to someone without the authenticator, the answer gives nothing away
 	expired := errors.Is(directoryErr, directory.ErrPasswordExpired)
+	var expiredCounter uint64
 	if expired && withOTP {
-		_, expired = totp.Verify(user.TOTPSecret, request.OTP, now)
+		expiredCounter, expired = totp.Verify(user.TOTPSecret, request.OTP, now)
 	}
 
 	s.mu.Lock()
@@ -290,7 +291,9 @@ func (s *Service) Login(address netip.Addr, host string, request LoginRequest) A
 			detail = "another username"
 		}
 		s.loginFailedLocked(server, peer, user.Username, address, endpoint, detail, now, limit)
-		if expired && unchanged {
+		// a code already used for a login gives nothing away either. The answer doesn't use the code: the user who
+		// changes the password at once logs in with it
+		if expired && unchanged && (!withOTP || !s.codeSeenLocked(user.ID, expiredCounter)) {
 			return fail(401, "password_expired")
 		}
 		return fail(401, "invalid_credentials")
@@ -414,6 +417,12 @@ func (s *Service) codeUsedLocked(userID int64, counter uint64, now time.Time) bo
 	codes[counter] = now
 	s.saveUsedCodesLocked()
 	return false
+}
+
+// codeSeenLocked says whether a code was used for a login already, without counting it as used
+func (s *Service) codeSeenLocked(userID int64, counter uint64) bool {
+	_, used := s.usedCodes[userID][counter]
+	return used
 }
 
 // DevHost is the host the login page of a peer address is opened with: for the fake network only, where the page is

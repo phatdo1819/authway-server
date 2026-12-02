@@ -1,6 +1,7 @@
 package system
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -615,6 +616,49 @@ func TestDirectoryChecks(t *testing.T) {
 		if check := checkOf(t, snapshot(state), "directory_password"); check.Status != test.status || !strings.Contains(check.Detail, test.detail) {
 			t.Errorf("expires in %s: %+v", test.in, check)
 		}
+	}
+}
+
+// The checks of the secrets in the database: encrypted or not, and the copies made before the encryption.
+func TestSecretsChecks(t *testing.T) {
+	m, _, c := newFake()
+	m.Sample()
+	base := State{StatsAt: c.now}
+	for _, check := range m.Snapshot(base).Checks {
+		if strings.HasPrefix(check.ID, "secrets") {
+			t.Fatalf("without a state: %+v", check)
+		}
+	}
+	plain := base
+	plain.Secrets = &SecretsState{}
+	if check := checkOf(t, m.Snapshot(plain).Checks, "secrets"); check.Status != CheckWarning ||
+		!strings.Contains(check.Detail, "Set AUTHWAY_SECRETS_KEY in .env") {
+		t.Errorf("not encrypted: %+v", check)
+	}
+	encrypted := base
+	encrypted.Secrets = &SecretsState{Encrypted: true}
+	list := m.Snapshot(encrypted).Checks
+	if check := checkOf(t, list, "secrets"); check.Status != CheckOK {
+		t.Errorf("encrypted: %+v", check)
+	}
+	for _, check := range list {
+		if check.ID == "secrets_copies" {
+			t.Errorf("without copies: %+v", check)
+		}
+	}
+	encrypted.Secrets.PlainCopies = []string{"pre-upgrade-20261201-101500", "before-schema15-20261201-031600"}
+	if check := checkOf(t, m.Snapshot(encrypted).Checks, "secrets_copies"); check.Status != CheckWarning ||
+		!strings.HasPrefix(check.Detail, "In the data folder: pre-upgrade-20261201-101500, before-schema15-20261201-031600. ") {
+		t.Errorf("copies: %+v", check)
+	}
+	// many: the first 5, the others counted
+	encrypted.Secrets.PlainCopies = nil
+	for index := range 45 {
+		encrypted.Secrets.PlainCopies = append(encrypted.Secrets.PlainCopies, fmt.Sprintf("pre-upgrade-%02d", index))
+	}
+	if check := checkOf(t, m.Snapshot(encrypted).Checks, "secrets_copies"); !strings.HasPrefix(check.Detail,
+		"In the data folder: pre-upgrade-00, pre-upgrade-01, pre-upgrade-02, pre-upgrade-03, pre-upgrade-04 and 40 more. ") {
+		t.Errorf("45 copies: %q", check.Detail)
 	}
 }
 

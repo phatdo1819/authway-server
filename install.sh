@@ -9,7 +9,8 @@
 #   1. checks the host: Linux with WireGuard in its kernel (5.6 or later has it), IPv6 on, enough memory and disk
 #   2. installs Docker Engine and its Compose plugin when they're missing, with the official packages of Docker
 #   3. copies the source to the install folder, /opt/authway-server by default
-#   4. writes the settings in .env there: the public address, the address of the web UI, the time zone
+#   4. writes the settings in .env there: the public address, the address of the web UI, the time zone, and once
+#      the key that encrypts the secrets in the database
 #   5. builds the image, or pulls a published one with --image
 #   6. starts it, waits until it's healthy, and prints the first administrator and what to do next
 #
@@ -575,10 +576,20 @@ set_env AUTHWAY_PUBLIC_HOST "$PUBLIC_HOST"
 set_env AUTHWAY_UI_ADDRESS "$UI_ADDRESS"
 set_env TZ "$TIME_ZONE"
 set_env COMPOSE_FILE "$files"
+# the key of the secrets in the database (the private keys, the authenticators, the password of Active Directory):
+# made once, then kept. Authway Server encrypts them with it as it starts, and refuses another key afterwards
+NEW_KEY=no
+if [ -z "$(get_env AUTHWAY_SECRETS_KEY)" ]; then
+	set_env AUTHWAY_SECRETS_KEY "$(head -c 32 /dev/urandom | base64)"
+	NEW_KEY=yes
+fi
 info "Public host: $PUBLIC_HOST"
 info "Web UI: $UI_ADDRESS"
 info "Time zone: $TIME_ZONE"
 info "Routed servers through the Docker host: $HOST_ROUTES"
+if [ "$NEW_KEY" = yes ]; then
+	info "The key of the secrets in the database is new: AUTHWAY_SECRETS_KEY in $ENV_FILE"
+fi
 
 # ---- the image -------------------------------------------------------------------------------------------------
 
@@ -653,6 +664,11 @@ if [ "$UPGRADE" = no ]; then
 fi
 info "Web UI:   ${BOLD}https://$web_host:8443${RESET}   (accept the self-signed certificate)"
 info "Folder:   $DIR   (settings in .env, data in data/)"
+if [ "$NEW_KEY" = yes ]; then
+	info ""
+	warn "keep a copy of AUTHWAY_SECRETS_KEY from $ENV_FILE away from this host: without it, the database can't be used."
+	info "An encrypted backup (Settings > Backup and restore) restores without it."
+fi
 info ""
 if [ "$DYNAMIC" = yes ]; then
 	warn "$host_address can change: give this host a fixed address, a DHCP reservation on your router for example."

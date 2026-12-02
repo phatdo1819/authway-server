@@ -239,6 +239,9 @@ var migrations = []string{
 	);
 	CREATE UNIQUE INDEX flows_by_key ON flows (hour, peer_id, protocol, address, port);
 	CREATE INDEX flows_by_time ON flows (last_at);`,
+	// 15: the secrets can be encrypted (secrets.go). No new table or column, but a version of before would take the
+	// encrypted values for keys and secrets: it refuses the database instead. The first start with a key encrypts them
+	`DELETE FROM meta WHERE key IN ('secrets_key', 'secrets_plain_copies');`,
 }
 
 // Store is safe for concurrent use: database/sql serializes on its single connection.
@@ -248,6 +251,8 @@ type Store struct {
 	// Migrated says what Open did to an existing database of an older version: its schema of before, and where it
 	// copied it first. Zero when the schema didn't change.
 	Migrated Migration
+	// the key of the secrets, nil without one: set once by UseSecretsKey, before the store is used
+	secrets *secrets
 }
 
 // Migration is a change of the schema of an existing database, copied first.
@@ -375,7 +380,7 @@ func (s *Store) Tx(fn func(tx *Tx) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Tx{q: sqlTx}); err != nil {
+	if err := fn(&Tx{q: sqlTx, secrets: s.secrets}); err != nil {
 		sqlTx.Rollback()
 		return err
 	}
@@ -384,7 +389,8 @@ func (s *Store) Tx(fn func(tx *Tx) error) error {
 
 // Tx has the same methods as Store, inside a transaction.
 type Tx struct {
-	q querier
+	q       querier
+	secrets *secrets
 }
 
 type querier interface {
@@ -395,7 +401,7 @@ type querier interface {
 
 // Q gives the methods of the store outside a transaction.
 func (s *Store) Q() *Tx {
-	return &Tx{q: s.db}
+	return &Tx{q: s.db, secrets: s.secrets}
 }
 
 func conflict(err error) error {
@@ -473,17 +479,24 @@ func nullID(id int64) any {
 	return id
 }
 
-// Meta returns a value of the meta table, "" when missing.
+// Meta returns a value of the meta table, "" when missing. The secret ones are decrypted.
 func (t *Tx) Meta(key string) (string, error) {
 	var value string
 	err := t.q.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
+	if err == nil && secretMeta[key] {
+		value, err = t.secrets.open(value, "meta."+key)
+	}
 	return value, err
 }
 
+// SetMeta sets a value of the meta table. The secret ones are encrypted, with a key.
 func (t *Tx) SetMeta(key, value string) error {
+	if secretMeta[key] {
+		value = t.secrets.seal(value, "meta."+key)
+	}
 	_, err := t.q.Exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value)
 	return err
 }

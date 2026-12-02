@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -402,6 +403,58 @@ func TestLoginFailuresByAccount(t *testing.T) {
 	}
 	if status, data := (&client{t: t, h: h}).login("admin", "Admin password 1", ""); status != 429 {
 		t.Fatalf("after 10 guesses and a login of vic: %d %v", status, data)
+	}
+}
+
+// The failures of the addresses that stopped trying go once a minute, at any login, even when no administrator logs
+// in: failed logins from many addresses don't add up in memory.
+func TestOldFailuresGo(t *testing.T) {
+	a := newTestAdmin(t)
+	h := a.Handler()
+	count := func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.failures)
+	}
+	old := []*attempt{{at: time.Now().Add(-failWindow - time.Minute), user: "admin"}}
+	a.mu.Lock()
+	for index := range 1000 {
+		a.failures[netip.AddrFrom4([4]byte{10, 1, byte(index >> 8), byte(index)})] = old
+	}
+	a.mu.Unlock()
+	if status, data := (&client{t: t, h: h}).login("admin", "Guess 1", ""); status != 401 {
+		t.Fatalf("guess: %d %v", status, data)
+	}
+	if left := count(); left != 1 {
+		t.Fatalf("%d addresses kept after a failed login, want the one of the guess", left)
+	}
+	// not again within the minute
+	a.mu.Lock()
+	a.failures[netip.MustParseAddr("10.2.0.1")] = old
+	a.mu.Unlock()
+	(&client{t: t, h: h}).login("admin", "Guess 2", "")
+	if left := count(); left != 2 {
+		t.Fatalf("%d addresses kept within the minute, want 2", left)
+	}
+	a.mu.Lock()
+	a.swept = a.swept.Add(-time.Minute)
+	a.mu.Unlock()
+	(&client{t: t, h: h}).login("admin", "Guess 3", "")
+	if left := count(); left != 1 {
+		t.Fatalf("%d addresses kept a minute later, want 1", left)
+	}
+}
+
+// A username cut to its 64 bytes keeps whole characters.
+func TestTruncate(t *testing.T) {
+	for _, test := range []struct {
+		text   string
+		length int
+		want   string
+	}{{"alice", 64, "alice"}, {"ééé", 5, "éé"}, {"ééé", 4, "éé"}, {"a€", 3, "a"}, {"abcdef", 3, "abc"}} {
+		if got := truncate(test.text, test.length); got != test.want {
+			t.Errorf("%q to %d: %q, want %q", test.text, test.length, got, test.want)
+		}
 	}
 }
 

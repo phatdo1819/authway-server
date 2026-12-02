@@ -264,12 +264,15 @@ type Event struct {
 
 const adminColumns = "id, username, full_name, password_hash, role, totp_secret, disabled, must_change_password, last_login_at, last_login_from, created_at, updated_at, version, updated_by"
 
-func scanAdmin(row interface{ Scan(...any) error }) (*Admin, error) {
+func (t *Tx) scanAdmin(row interface{ Scan(...any) error }) (*Admin, error) {
 	var a Admin
 	var disabled, mustChange int
 	err := row.Scan(&a.ID, &a.Username, &a.FullName, &a.PasswordHash, &a.Role, &a.TOTPSecret, &disabled, &mustChange,
 		&a.LastLoginAt, &a.LastLoginFrom, &a.CreatedAt, &a.UpdatedAt, &a.Version, &a.UpdatedBy)
 	a.Disabled, a.MustChangePassword = disabled != 0, mustChange != 0
+	if err == nil {
+		a.TOTPSecret, err = t.secrets.open(a.TOTPSecret, columnAdminTOTP)
+	}
 	return &a, err
 }
 
@@ -287,12 +290,12 @@ func (t *Tx) CountActiveAdmins() (int, error) {
 }
 
 func (t *Tx) AdminByName(username string) (*Admin, error) {
-	a, err := scanAdmin(t.q.QueryRow("SELECT "+adminColumns+" FROM admins WHERE username = ?", username))
+	a, err := t.scanAdmin(t.q.QueryRow("SELECT "+adminColumns+" FROM admins WHERE username = ?", username))
 	return a, notFound(err)
 }
 
 func (t *Tx) Admin(id int64) (*Admin, error) {
-	a, err := scanAdmin(t.q.QueryRow("SELECT "+adminColumns+" FROM admins WHERE id = ?", id))
+	a, err := t.scanAdmin(t.q.QueryRow("SELECT "+adminColumns+" FROM admins WHERE id = ?", id))
 	return a, notFound(err)
 }
 
@@ -305,7 +308,7 @@ func (t *Tx) Admins() ([]Admin, error) {
 	defer rows.Close()
 	var list []Admin
 	for rows.Next() {
-		a, err := scanAdmin(rows)
+		a, err := t.scanAdmin(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +327,7 @@ func (t *Tx) CreateAdmin(a *Admin) error {
 	// an id of 0 is chosen by SQLite; a restore gives the ones of the backup
 	result, err := t.q.Exec(`INSERT INTO admins (id, username, full_name, password_hash, role, totp_secret, disabled,
 		must_change_password, last_login_at, last_login_from, created_at, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		nullID(a.ID), a.Username, a.FullName, a.PasswordHash, a.Role, a.TOTPSecret, boolInt(a.Disabled),
+		nullID(a.ID), a.Username, a.FullName, a.PasswordHash, a.Role, t.secrets.seal(a.TOTPSecret, columnAdminTOTP), boolInt(a.Disabled),
 		boolInt(a.MustChangePassword), a.LastLoginAt, a.LastLoginFrom, a.CreatedAt, a.UpdatedAt, a.UpdatedBy)
 	if err != nil {
 		return conflict(err)
@@ -349,7 +352,7 @@ func (t *Tx) SetAdminPassword(id int64, hash string, mustChange bool, at int64) 
 
 // SetAdminTOTP sets the secret of the authenticator of an administrator, "" to remove it.
 func (t *Tx) SetAdminTOTP(id int64, secret string, at int64) error {
-	return changed(t.q.Exec("UPDATE admins SET totp_secret = ?, updated_at = ? WHERE id = ?", secret, at, id))
+	return changed(t.q.Exec("UPDATE admins SET totp_secret = ?, updated_at = ? WHERE id = ?", t.secrets.seal(secret, columnAdminTOTP), at, id))
 }
 
 func (t *Tx) SetAdminLogin(id, at int64, from string) error {
@@ -364,12 +367,15 @@ func (t *Tx) DeleteAdmin(id int64) error {
 
 const userColumns = "id, username, full_name, password_hash, totp_secret, totp_confirmed_at, disabled, created_at, updated_at, version, updated_by, directory_id"
 
-func scanUser(row interface{ Scan(...any) error }) (*User, error) {
+func (t *Tx) scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled int
 	err := row.Scan(&u.ID, &u.Username, &u.FullName, &u.PasswordHash, &u.TOTPSecret, &u.TOTPConfirmedAt, &disabled,
 		&u.CreatedAt, &u.UpdatedAt, &u.Version, &u.UpdatedBy, &u.DirectoryID)
 	u.Disabled = disabled != 0
+	if err == nil {
+		u.TOTPSecret, err = t.secrets.open(u.TOTPSecret, columnUserTOTP)
+	}
 	return &u, err
 }
 
@@ -381,7 +387,7 @@ func (t *Tx) Users() ([]User, error) {
 	defer rows.Close()
 	var list []User
 	for rows.Next() {
-		u, err := scanUser(rows)
+		u, err := t.scanUser(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -391,18 +397,18 @@ func (t *Tx) Users() ([]User, error) {
 }
 
 func (t *Tx) User(id int64) (*User, error) {
-	u, err := scanUser(t.q.QueryRow("SELECT "+userColumns+" FROM users WHERE id = ?", id))
+	u, err := t.scanUser(t.q.QueryRow("SELECT "+userColumns+" FROM users WHERE id = ?", id))
 	return u, notFound(err)
 }
 
 func (t *Tx) UserByName(username string) (*User, error) {
-	u, err := scanUser(t.q.QueryRow("SELECT "+userColumns+" FROM users WHERE username = ?", username))
+	u, err := t.scanUser(t.q.QueryRow("SELECT "+userColumns+" FROM users WHERE username = ?", username))
 	return u, notFound(err)
 }
 
 func (t *Tx) CreateUser(u *User) error {
 	result, err := t.q.Exec("INSERT INTO users (id, username, full_name, password_hash, totp_secret, totp_confirmed_at, disabled, created_at, updated_at, updated_by, directory_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		nullID(u.ID), u.Username, u.FullName, u.PasswordHash, u.TOTPSecret, u.TOTPConfirmedAt, boolInt(u.Disabled), u.CreatedAt, u.UpdatedAt, u.UpdatedBy, u.DirectoryID)
+		nullID(u.ID), u.Username, u.FullName, u.PasswordHash, t.secrets.seal(u.TOTPSecret, columnUserTOTP), u.TOTPConfirmedAt, boolInt(u.Disabled), u.CreatedAt, u.UpdatedAt, u.UpdatedBy, u.DirectoryID)
 	if err != nil {
 		return conflict(err)
 	}
@@ -413,7 +419,7 @@ func (t *Tx) CreateUser(u *User) error {
 
 func (t *Tx) UpdateUser(u *User) error {
 	return updated(t.q.QueryRow("UPDATE users SET username = ?, full_name = ?, password_hash = ?, totp_secret = ?, totp_confirmed_at = ?, disabled = ?, updated_at = ?, updated_by = ?, directory_id = ?, version = version + 1 WHERE id = ? RETURNING version",
-		u.Username, u.FullName, u.PasswordHash, u.TOTPSecret, u.TOTPConfirmedAt, boolInt(u.Disabled), u.UpdatedAt, u.UpdatedBy, u.DirectoryID, u.ID), &u.Version)
+		u.Username, u.FullName, u.PasswordHash, t.secrets.seal(u.TOTPSecret, columnUserTOTP), u.TOTPConfirmedAt, boolInt(u.Disabled), u.UpdatedAt, u.UpdatedBy, u.DirectoryID, u.ID), &u.Version)
 }
 
 // ConfirmUserTOTP records the first code that worked with the authenticator of a user, once: not a change of an
@@ -431,7 +437,7 @@ func (t *Tx) DeleteUser(id int64) error {
 
 const serverColumns = "id, name, interface, enabled, listen_port, public_host, public_port, private_key, network, network6, networks, dns, mtu, keepalive, auth_mode, session_timeout, lock_endpoint, detect_copies, block_copies, redirect, fallback_endpoints, device_binding, machine_id, client_to_client, reachable_servers, routed, inbound, created_at, updated_at, version, updated_by, device_approval"
 
-func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
+func (t *Tx) scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	var s Server
 	var enabled, detect, block, redirect, binding, machineID, clientToClient, routed, inbound, approval int
 	var networks, dns, fallbacks, reachable string
@@ -453,6 +459,9 @@ func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	s.DNS = fromJSON(dns)
 	s.FallbackEndpoints = fromJSON(fallbacks)
 	s.ReachableServers = idsFromJSON(reachable)
+	if err == nil {
+		s.PrivateKey, err = t.secrets.open(s.PrivateKey, columnServerKey)
+	}
 	return &s, err
 }
 
@@ -464,7 +473,7 @@ func (t *Tx) Servers() ([]Server, error) {
 	defer rows.Close()
 	var list []Server
 	for rows.Next() {
-		s, err := scanServer(rows)
+		s, err := t.scanServer(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -474,13 +483,13 @@ func (t *Tx) Servers() ([]Server, error) {
 }
 
 func (t *Tx) Server(id int64) (*Server, error) {
-	s, err := scanServer(t.q.QueryRow("SELECT "+serverColumns+" FROM servers WHERE id = ?", id))
+	s, err := t.scanServer(t.q.QueryRow("SELECT "+serverColumns+" FROM servers WHERE id = ?", id))
 	return s, notFound(err)
 }
 
 func (t *Tx) CreateServer(s *Server) error {
 	result, err := t.q.Exec("INSERT INTO servers (id, name, interface, enabled, listen_port, public_host, public_port, private_key, network, network6, networks, dns, mtu, keepalive, auth_mode, session_timeout, lock_endpoint, detect_copies, block_copies, redirect, fallback_endpoints, device_binding, machine_id, client_to_client, reachable_servers, routed, inbound, created_at, updated_at, updated_by, device_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		nullID(s.ID), s.Name, s.Interface, boolInt(s.Enabled), s.ListenPort, s.PublicHost, s.PublicPort, s.PrivateKey, s.Network, s.Network6,
+		nullID(s.ID), s.Name, s.Interface, boolInt(s.Enabled), s.ListenPort, s.PublicHost, s.PublicPort, t.secrets.seal(s.PrivateKey, columnServerKey), s.Network, s.Network6,
 		toJSON(s.Networks), toJSON(s.DNS), s.MTU, s.Keepalive, s.AuthMode, s.SessionTimeout, s.LockEndpoint,
 		boolInt(s.DetectCopies), boolInt(s.BlockCopies), boolInt(s.Redirect), toJSON(s.FallbackEndpoints),
 		boolInt(s.DeviceBinding), boolInt(s.MachineID), boolInt(s.ClientToClient), idsToJSON(s.ReachableServers),
@@ -495,7 +504,7 @@ func (t *Tx) CreateServer(s *Server) error {
 
 func (t *Tx) UpdateServer(s *Server) error {
 	return updated(t.q.QueryRow("UPDATE servers SET name = ?, enabled = ?, listen_port = ?, public_host = ?, public_port = ?, private_key = ?, network = ?, network6 = ?, networks = ?, dns = ?, mtu = ?, keepalive = ?, auth_mode = ?, session_timeout = ?, lock_endpoint = ?, detect_copies = ?, block_copies = ?, redirect = ?, fallback_endpoints = ?, device_binding = ?, machine_id = ?, client_to_client = ?, reachable_servers = ?, routed = ?, inbound = ?, updated_at = ?, updated_by = ?, device_approval = ?, version = version + 1 WHERE id = ? RETURNING version",
-		s.Name, boolInt(s.Enabled), s.ListenPort, s.PublicHost, s.PublicPort, s.PrivateKey, s.Network, s.Network6, toJSON(s.Networks),
+		s.Name, boolInt(s.Enabled), s.ListenPort, s.PublicHost, s.PublicPort, t.secrets.seal(s.PrivateKey, columnServerKey), s.Network, s.Network6, toJSON(s.Networks),
 		toJSON(s.DNS), s.MTU, s.Keepalive, s.AuthMode, s.SessionTimeout, s.LockEndpoint, boolInt(s.DetectCopies),
 		boolInt(s.BlockCopies), boolInt(s.Redirect), toJSON(s.FallbackEndpoints), boolInt(s.DeviceBinding),
 		boolInt(s.MachineID), boolInt(s.ClientToClient), idsToJSON(s.ReachableServers), boolInt(s.Routed),
@@ -513,7 +522,7 @@ const peerColumns = "id, server_id, name, enabled, user_id, address, private_key
 	"COALESCE((SELECT wireguard_key FROM devices WHERE devices.peer_id = peers.id), ''), " +
 	"COALESCE((SELECT wireguard_key_at FROM devices WHERE devices.peer_id = peers.id), 0)"
 
-func scanPeer(row interface{ Scan(...any) error }) (*Peer, error) {
+func (t *Tx) scanPeer(row interface{ Scan(...any) error }) (*Peer, error) {
 	var p Peer
 	var enabled, routeAll, blocked, approval int
 	var access string
@@ -527,6 +536,11 @@ func scanPeer(row interface{ Scan(...any) error }) (*Peer, error) {
 	p.RouteAll = routeAll != 0
 	p.Blocked = blocked != 0
 	p.UserID = userID.Int64
+	if err == nil {
+		if p.PrivateKey, err = t.secrets.open(p.PrivateKey, columnPeerKey); err == nil {
+			p.PresharedKey, err = t.secrets.open(p.PresharedKey, columnPeerPreshared)
+		}
+	}
 	return &p, err
 }
 
@@ -538,7 +552,7 @@ func (t *Tx) queryPeers(where string, args ...any) ([]Peer, error) {
 	defer rows.Close()
 	var list []Peer
 	for rows.Next() {
-		p, err := scanPeer(rows)
+		p, err := t.scanPeer(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -560,13 +574,14 @@ func (t *Tx) PeersOfUser(userID int64) ([]Peer, error) {
 }
 
 func (t *Tx) Peer(id int64) (*Peer, error) {
-	p, err := scanPeer(t.q.QueryRow("SELECT "+peerColumns+" FROM peers WHERE id = ?", id))
+	p, err := t.scanPeer(t.q.QueryRow("SELECT "+peerColumns+" FROM peers WHERE id = ?", id))
 	return p, notFound(err)
 }
 
 func (t *Tx) CreatePeer(p *Peer) error {
 	result, err := t.q.Exec("INSERT INTO peers (id, server_id, name, enabled, user_id, address, private_key, public_key, preshared_key, route_all, blocked, created_at, updated_at, access, updated_by, device_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		nullID(p.ID), p.ServerID, p.Name, boolInt(p.Enabled), nullID(p.UserID), p.Address, p.PrivateKey, p.PublicKey, p.PresharedKey,
+		nullID(p.ID), p.ServerID, p.Name, boolInt(p.Enabled), nullID(p.UserID), p.Address, t.secrets.seal(p.PrivateKey, columnPeerKey),
+		p.PublicKey, t.secrets.seal(p.PresharedKey, columnPeerPreshared),
 		boolInt(p.RouteAll), boolInt(p.Blocked), p.CreatedAt, p.UpdatedAt, accessToText(p.Access), p.UpdatedBy, boolInt(p.DeviceApproval))
 	if err != nil {
 		return conflict(err)
@@ -578,7 +593,8 @@ func (t *Tx) CreatePeer(p *Peer) error {
 
 func (t *Tx) UpdatePeer(p *Peer) error {
 	return updated(t.q.QueryRow("UPDATE peers SET name = ?, enabled = ?, user_id = ?, address = ?, private_key = ?, public_key = ?, preshared_key = ?, route_all = ?, blocked = ?, updated_at = ?, access = ?, updated_by = ?, device_approval = ?, version = version + 1 WHERE id = ? RETURNING version",
-		p.Name, boolInt(p.Enabled), nullID(p.UserID), p.Address, p.PrivateKey, p.PublicKey, p.PresharedKey,
+		p.Name, boolInt(p.Enabled), nullID(p.UserID), p.Address, t.secrets.seal(p.PrivateKey, columnPeerKey), p.PublicKey,
+		t.secrets.seal(p.PresharedKey, columnPeerPreshared),
 		boolInt(p.RouteAll), boolInt(p.Blocked), p.UpdatedAt, accessToText(p.Access), p.UpdatedBy, boolInt(p.DeviceApproval), p.ID), &p.Version)
 }
 

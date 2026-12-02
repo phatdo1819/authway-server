@@ -8,6 +8,9 @@
 #                                      address of the host works too, one address)
 #   AUTHWAY_VERSION=0.5.0+abc1234      what the web UI shows, to tell builds apart (the version of the source if empty)
 #   TZ=Europe/Rome                     the time zone of the log and of the System page (UTC if empty)
+#   AUTHWAY_SECRETS_KEY=<base64>       the key that encrypts the secrets in the database (the private keys, the
+#                                      authenticators, the password of Active Directory): 32 random bytes in base64,
+#                                      as head -c 32 /dev/urandom | base64 makes them. Keep a copy away from this host
 services:
   authway-server:
     build:
@@ -40,6 +43,8 @@ services:
       # the public name or IP of this host: the default address of new WireGuard servers. In .env
       AUTHWAY_PUBLIC_HOST: ${AUTHWAY_PUBLIC_HOST:-vpn.example.com}
       TZ: ${TZ:-}
+      # the key of the secrets in the database: in .env, apart from the data folder
+      AUTHWAY_SECRETS_KEY: ${AUTHWAY_SECRETS_KEY:-}
     ports:
       # one UDP port for each WireGuard server: 51820 for the first, 51821 for the second... Over IPv4 and IPv6
       - "51820-51829:51820-51829/udp"

@@ -30,6 +30,7 @@ func (s *Service) System() (system.Snapshot, error) {
 	if err != nil {
 		return system.Snapshot{}, err
 	}
+	state.Secrets = &system.SecretsState{Encrypted: s.db.SecretsEncrypted(), PlainCopies: s.db.PlainCopies()}
 	if status, err := s.FlowStatus(); err == nil && status.Mode != FlowsOff {
 		state.Flows = &system.FlowsState{Mode: status.Mode, Days: status.Days, Recording: status.Recording, Error: status.Error,
 			Bytes: status.Bytes, Lost: status.Lost, Dropped: status.Dropped, Rows: status.Rows, MaxRows: status.MaxRows}

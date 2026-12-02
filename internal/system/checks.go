@@ -295,6 +295,26 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 		}
 	}
 
+	if secrets := state.Secrets; secrets != nil {
+		if secrets.Encrypted {
+			add("secrets", CheckOK, "The secrets in the database are encrypted",
+				"With the key in AUTHWAY_SECRETS_KEY. Keep a copy of the key away from this host: without it, this database can't be used. An encrypted backup restores without it.")
+		} else {
+			add("secrets", CheckWarning, "The secrets in the database aren't encrypted",
+				"The private keys of the servers and peers, the secrets of the authenticators and the password of the Active Directory service account are stored as they are. "+
+					"Set AUTHWAY_SECRETS_KEY in .env, as install.sh does, then run docker compose up -d.")
+		}
+		if copies := secrets.PlainCopies; len(copies) > 0 {
+			listed := strings.Join(copies, ", ")
+			if len(copies) > maxListed {
+				listed = strings.Join(copies[:maxListed], ", ") + " and " + english.Number(len(copies)-maxListed) + " more"
+			}
+			add("secrets_copies", CheckWarning, "Copies of the database aren't encrypted",
+				"In the data folder: "+listed+". They were made before the encryption, and keep the secrets as they were. "+
+					"Delete them once you won't go back to the version of before: install.sh --rollback needs the newest pre-upgrade copy.")
+		}
+	}
+
 	switch {
 	case s.Host.ClockSynced == nil:
 		add("clock", CheckUnknown, "Can't tell whether the clock is synchronized",
@@ -423,6 +443,9 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 }
 
 var severity = map[string]int{CheckOK: 0, CheckUnknown: 1, CheckWarning: 2, CheckError: 3}
+
+// maxListed is how many copies of the database a check names, the others counted
+const maxListed = 5
 
 func worse(a, b string) string {
 	if severity[b] > severity[a] {

@@ -1,5 +1,5 @@
-# The tests of Authway Server, for every push to main and every pull request. The image workflow runs them too,
-# before it builds.
+# The tests of Authway Server, with the race detector, and the check of the known vulnerabilities, for every push to
+# main and every pull request. The image workflow runs them too, before it builds.
 name: test
 
 on:
@@ -28,4 +28,18 @@ jobs:
         working-directory: web
         run: npm ci --no-audit --no-fund && npm run build
       - name: Tests
-        run: go vet ./... && go test ./...
+        run: go vet ./... && go test -race ./...
+
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # the Go of the Dockerfile, at its latest release: the image is built with it, so its standard library is the
+      # one to check
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+      # the vulnerabilities known to vuln.go.dev, in Go and in the modules: only the ones the code calls fail the check
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

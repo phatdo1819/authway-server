@@ -611,6 +611,13 @@ func TestDirectoryPasswordExpired(t *testing.T) {
 		if answer := login("Secret,1234", code); answer.Status != 200 {
 			t.Fatalf("%s, changed: %+v", mode, answer)
 		}
+		// a code used for a login already: the answer of a wrong code, whatever the password
+		if mode == store.AuthPasswordOTP {
+			fake.expired = map[string]bool{aliceID: true}
+			if answer := login("Secret,1234", code); answer.Body["error"] != "invalid_credentials" {
+				t.Fatalf("%s, a used code: %+v", mode, answer)
+			}
+		}
 	}
 }
 

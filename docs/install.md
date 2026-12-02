@@ -37,7 +37,9 @@ Then it:
 2. installs Docker Engine with its Compose and Buildx plugins when they're missing, with the official packages of
    Docker, and starts it;
 3. copies the source to `/opt/authway-server`;
-4. writes the settings in `/opt/authway-server/.env`: the two addresses and the time zone of the host;
+4. writes the settings in `/opt/authway-server/.env`: the two addresses and the time zone of the host, and once the
+   key that encrypts the secrets in the database, `AUTHWAY_SECRETS_KEY` (keep a copy of it away from the host:
+   [The secrets in the database](good-to-know.md#data-backups-and-history));
 5. builds the image;
 6. starts Authway Server, waits until it's healthy, and prints the first administrator, its password, the address of
    the web UI, and what to do next.
@@ -69,9 +71,10 @@ script: it uses the Docker it finds, if recent enough.
 
 The install folder holds:
 
-- `.env`: the settings. Change them there, then run `docker compose up -d` in the folder, or the script again.
-- `data/`: the database (the keys of the servers and of the peers, the users, the history) and the certificate of
-  the web UI. Keep it private.
+- `.env`: the settings, and the key of the secrets in the database. Change them there, then run
+  `docker compose up -d` in the folder, or the script again. Never change the key: the database opens only with it.
+- `data/`: the database (the keys of the servers and of the peers, encrypted with the key, the users, the history)
+  and the certificate of the web UI. Keep it private.
 - the source and the compose files: don't change those, the next upgrade replaces them. Put your own changes in a
   `compose.override.yaml` next to them: the script keeps it, and lists it in `COMPOSE_FILE`.
 
@@ -91,6 +94,7 @@ The script only automates these steps:
 git clone https://github.com/phatdo1819/authway-server.git authway-server && cd authway-server
 sudo modprobe wireguard && echo wireguard | sudo tee /etc/modules-load.d/authway-server.conf
 printf '%s\n' AUTHWAY_PUBLIC_HOST=vpn.example.com AUTHWAY_UI_ADDRESS=192.168.1.10 TZ=Europe/Rome > .env
+echo "AUTHWAY_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)" >> .env && chmod 600 .env
 docker compose up -d --build
 docker compose logs authway-server
 ```
@@ -150,11 +154,15 @@ It goes back to the version before the last upgrade done with the script, `authw
 - **It changed it**: the copy made by the upgrade goes back, and the database of the newer version goes aside to
   `data/pre-rollback-<date>`. What changed since the upgrade, users, peers or settings, isn't in the copy.
 
-It goes back one version, once. To upgrade again, run `sudo ./install.sh` from the newer source.
+It goes back one version, once. To upgrade again, run `sudo ./install.sh` from the newer source. Going back to a
+version without the encryption of the secrets puts back their unencrypted copy; the next upgrade encrypts them
+again, with the same key.
 
 ### By hand
 
-`git pull && docker compose up -d --build`. To go back by hand after a schema change: stop Authway Server with
+`git pull && docker compose up -d --build`. Without `AUTHWAY_SECRETS_KEY` in `.env`, the secrets in the database stay
+unencrypted and the System page warns: add the key as in [Install by hand](#install-by-hand), then
+`docker compose up -d`. To go back by hand after a schema change: stop Authway Server with
 `docker compose stop`, move the files `data/authway.db*` aside, copy `authway.db` from the newest
 `data/before-schema<N>-<date>` back into `data/`, and start the version of before.
 

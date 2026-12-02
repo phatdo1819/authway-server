@@ -83,6 +83,8 @@ type Admin struct {
 	sessions map[string]*session
 	// the logins under way and the failed ones, by address
 	failures map[netip.Addr][]*attempt
+	// when the addresses whose attempts are all old were last dropped
+	swept time.Time
 	// wrong codes, by administrator
 	codeFailures map[int64][]time.Time
 	// wrong passwords of the changes of the own account, by administrator
@@ -702,6 +704,10 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 	// the attempt counts before the password check, and stays unless the login works
 	pending := &attempt{at: now, user: name}
 	a.mu.Lock()
+	// once a minute, at any login: the failures of many addresses don't add up while no one logs in
+	if now.Sub(a.swept) >= time.Minute {
+		a.sweepFailuresLocked(now)
+	}
 	recent := recentAttempts(a.failures[counted], now)
 	if len(recent) >= maxFailures {
 		a.failures[counted] = recent
@@ -794,11 +800,6 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 	for key, entry := range a.sessions {
 		if now.Sub(entry.seen) > sessionIdle || now.Sub(entry.created) > sessionMax {
 			delete(a.sessions, key)
-		}
-	}
-	for address, list := range a.failures {
-		if len(recentAttempts(list, now)) == 0 {
-			delete(a.failures, address)
 		}
 	}
 	a.sessions[secret.Fingerprint(token)] = &session{adminID: admin.ID, generation: generation, created: now, seen: now}
@@ -1245,6 +1246,16 @@ func recentFailures(list []time.Time, now time.Time) []time.Time {
 	return kept
 }
 
+// sweepFailuresLocked drops the addresses whose attempts are all older than failWindow
+func (a *Admin) sweepFailuresLocked(now time.Time) {
+	for address, list := range a.failures {
+		if len(recentAttempts(list, now)) == 0 {
+			delete(a.failures, address)
+		}
+	}
+	a.swept = now
+}
+
 func recentAttempts(list []*attempt, now time.Time) []*attempt {
 	kept := list[:0:0]
 	for _, entry := range list {
@@ -1263,9 +1274,10 @@ func attemptTimes(list []*attempt) []time.Time {
 	return times
 }
 
+// truncate keeps length bytes of a text at most, without a character cut in two
 func truncate(text string, length int) string {
 	if len(text) > length {
-		return text[:length]
+		return strings.ToValidUTF8(text[:length], "")
 	}
 	return text
 }

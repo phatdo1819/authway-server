@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -55,6 +56,8 @@ type config struct {
 	devPeer       string
 	hostRoutes    string
 	proxies       []netip.Prefix
+	// the key of the secrets in the database, nil without one
+	secretsKey []byte
 }
 
 func env(name, fallback string) string {
@@ -120,6 +123,12 @@ func parseConfig(args []string) (config, bool, error) {
 	// the password of the first administrator is read once: the commands started later (ip, nft) don't get it
 	c.adminPassword = os.Getenv("AUTHWAY_ADMIN_PASSWORD")
 	os.Unsetenv("AUTHWAY_ADMIN_PASSWORD")
+	// the key of the secrets in the database too
+	c.secretsKey, err = secretsKey(os.Getenv("AUTHWAY_SECRETS_KEY"))
+	os.Unsetenv("AUTHWAY_SECRETS_KEY")
+	if err != nil {
+		return c, false, err
+	}
 	ports := map[int]bool{}
 	for _, port := range []int{c.loginPort, c.redirectPort, c.dnsPort, c.resolverPort} {
 		if port < 1 || port > 65535 {
@@ -134,6 +143,30 @@ func parseConfig(args []string) (config, bool, error) {
 		return c, false, errors.New("-dev-peer works only with -fake-network")
 	}
 	return c, false, nil
+}
+
+// secretsKey reads the key of AUTHWAY_SECRETS_KEY: 32 random bytes in base64, nil when it's empty
+func secretsKey(text string) ([]byte, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(text)
+	if err != nil || len(key) != store.SecretsKeySize {
+		return nil, errors.New("AUTHWAY_SECRETS_KEY must be 32 random bytes in base64, as head -c 32 /dev/urandom | base64 makes them")
+	}
+	return key, nil
+}
+
+// secretsProblem says what's wrong with the key of the secrets in the database, and what to do
+func secretsProblem(err error) string {
+	switch {
+	case errors.Is(err, store.ErrSecretsKeyMissing):
+		return "they're encrypted: AUTHWAY_SECRETS_KEY must have the key they were encrypted with"
+	case errors.Is(err, store.ErrSecretsKeyWrong):
+		return "AUTHWAY_SECRETS_KEY isn't the key they were encrypted with"
+	}
+	return err.Error()
 }
 
 // parsePrefixes reads a list of addresses or networks separated by commas, for the flag name
@@ -340,6 +373,20 @@ func run(args []string) int {
 		log.Info("the schema of the database changed: the version of before starts again with the copy", "from", m.From,
 			"to", m.To, "copy", m.Copy)
 	}
+	encrypted, err := db.UseSecretsKey(c.secretsKey)
+	switch {
+	case err != nil:
+		log.Error("can't read the secrets of the database", "error", secretsProblem(err))
+		return 1
+	case c.secretsKey == nil:
+		log.Warn("the secrets of the database aren't encrypted: set AUTHWAY_SECRETS_KEY")
+	case encrypted > 0:
+		log.Info("the secrets of the database are encrypted now", "values", encrypted)
+	}
+	if copies := db.PlainCopies(); len(copies) > 0 {
+		log.Warn("copies of the database made before the encryption keep the secrets unencrypted: delete them once you won't go back to the version of before",
+			"copies", strings.Join(copies, ", "))
+	}
 
 	var net network.Network
 	if c.fakeNetwork {
@@ -521,6 +568,18 @@ func resetAdmin(command string, args []string) int {
 		return 1
 	}
 	defer db.Close()
+	// the key reads the secrets already encrypted; encrypting them is for the server, as it starts
+	_, err = db.UseSecretsKey(nil)
+	if errors.Is(err, store.ErrSecretsKeyMissing) {
+		var key []byte
+		if key, err = secretsKey(os.Getenv("AUTHWAY_SECRETS_KEY")); err == nil {
+			_, err = db.UseSecretsKey(key)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "can't read the secrets of the database:", secretsProblem(err))
+		return 1
+	}
 	admins, err := db.Q().Admins()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "can't read the administrators:", err)
