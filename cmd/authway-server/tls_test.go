@@ -4,12 +4,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +70,14 @@ func TestCertificates(t *testing.T) {
 	info := certs.info()
 	if !info.SelfSigned || first.NotAfter.Before(clock.now.AddDate(1, 11, 0)) || len(info.Names) != 4 || info.Error != "" {
 		t.Fatalf("self-signed: %+v", info)
+	}
+	// the SHA-256 of the certificate served, as the browsers show it
+	sum := sha256.Sum256(first.Raw)
+	if len(info.Fingerprint) != 32*3-1 || strings.Count(info.Fingerprint, ":") != 31 || info.Fingerprint != strings.ToUpper(info.Fingerprint) {
+		t.Errorf("fingerprint: %q", info.Fingerprint)
+	}
+	if strings.ReplaceAll(info.Fingerprint, ":", "") != strings.ToUpper(hex.EncodeToString(sum[:])) {
+		t.Errorf("fingerprint %q isn't the SHA-256 of the certificate", info.Fingerprint)
 	}
 	// a restart keeps it
 	again, created, err := loadCertificates(dir, nil, nil, clock.Now)

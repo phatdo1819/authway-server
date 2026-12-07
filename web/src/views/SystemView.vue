@@ -17,6 +17,7 @@ import AppIcon, { type IconName } from '../components/AppIcon.vue'
 import LineChart from '../components/LineChart.vue'
 import UiBadge from '../components/UiBadge.vue'
 import UiButton from '../components/UiButton.vue'
+import UiHelp from '../components/UiHelp.vue'
 import UiNotice from '../components/UiNotice.vue'
 import { dateTime, errorMessage, formatBytes, formatPercent, formatRate, uptime } from '../format'
 import { every } from '../polling'
@@ -697,6 +698,16 @@ const certificateText = computed(() => {
             ]" :key="row[0]" class="flex justify-between gap-3">
               <dt class="shrink-0 text-slate-500 dark:text-slate-400">{{ row[0] }}</dt>
               <dd class="min-w-0 text-right break-words">{{ row[1] }}</dd>
+            </div>
+            <div v-if="snapshot?.certificate?.fingerprint" class="flex justify-between gap-3">
+              <dt class="flex shrink-0 items-start gap-1 text-slate-500 dark:text-slate-400">
+                Fingerprint
+                <UiHelp
+                  label="Fingerprint"
+                  text="The SHA-256 fingerprint of the web UI's certificate. The first time a browser warns about the certificate, check that the fingerprint it shows matches the one install.sh printed, or the one in the server's log (docker compose logs authway-server), before you continue."
+                />
+              </dt>
+              <dd class="min-w-0 text-right font-mono text-xs break-all">{{ snapshot.certificate.fingerprint }}</dd>
             </div>
           </dl>
         </section>

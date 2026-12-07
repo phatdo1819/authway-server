@@ -200,6 +200,119 @@ func TestFlowLogs(t *testing.T) {
 	}
 }
 
+// Past maxOpenFlows, a new connection is counted once, at its end, with its bytes. An ID the kernel gives again ends
+// the connection followed with it, whose end was lost: the bytes of the new one don't go to its row, even when the new
+// one isn't a peer's. A connection followed for longer than maxOpenFlowAge is forgotten, and counted again at its end.
+func TestFlowRecorderBounds(t *testing.T) {
+	recorder := func() *flowRecorder {
+		r := newFlowRecorder()
+		r.configure(FlowsAll, map[netip.Addr]*flowPeer{netip.MustParseAddr("10.8.0.2"): {serverID: 1, peerID: 1}},
+			map[netip.Addr]bool{}, netip.Prefix{})
+		return r
+	}
+	ended := func(e flows.Event, sent, received uint64) flows.Event {
+		e.New, e.Sent, e.Received = false, sent, received
+		return e
+	}
+	type totals struct{ connections, sent, received int64 }
+	take := func(r *flowRecorder) totals {
+		var sum totals
+		for _, row := range r.take() {
+			sum.connections += row.connections
+			sum.sent += row.sent
+			sum.received += row.received
+		}
+		return sum
+	}
+	start := time.Unix(1_800_000_000, 0)
+
+	// no room: nothing at its start, then once at its end
+	r := recorder()
+	for id := uint32(1_000_000); len(r.open) < maxOpenFlows; id++ {
+		r.open[id] = openFlow{}
+	}
+	full := flowEvent(1, 6, "10.8.0.2", "192.168.1.5", 443)
+	r.record(full, start)
+	if sum := take(r); sum != (totals{}) {
+		t.Errorf("without room, at its start: %+v", sum)
+	}
+	r.record(ended(full, 100, 200), start.Add(time.Second))
+	if sum := take(r); sum != (totals{1, 100, 200}) {
+		t.Errorf("without room, at its end: %+v", sum)
+	}
+
+	// an ID given again, to a connection that isn't a peer's
+	r = recorder()
+	r.record(flowEvent(7, 6, "10.8.0.2", "192.168.1.5", 443), start)
+	if sum := take(r); sum != (totals{1, 0, 0}) {
+		t.Errorf("the first one: %+v", sum)
+	}
+	other := flowEvent(7, 6, "172.18.0.2", "192.168.1.5", 389)
+	r.record(other, start.Add(time.Hour))
+	r.record(ended(other, 5000, 6000), start.Add(time.Hour+time.Second))
+	if sum := take(r); sum != (totals{}) || len(r.open) != 0 {
+		t.Errorf("the ID given again: %+v, %d followed", sum, len(r.open))
+	}
+
+	// forgotten after maxOpenFlowAge, then counted again at its end, in the hour it ends
+	r = recorder()
+	old, recent := flowEvent(1, 6, "10.8.0.2", "192.168.1.5", 22), flowEvent(2, 6, "10.8.0.2", "192.168.1.6", 22)
+	r.record(old, start)
+	r.record(recent, start.Add(maxOpenFlowAge-2*time.Hour))
+	take(r)
+	now := start.Add(maxOpenFlowAge + time.Hour)
+	r.forget(now)
+	if _, ok := r.open[old.ID]; ok || len(r.open) != 1 {
+		t.Fatalf("after forget: %d followed, the old one too: %v", len(r.open), ok)
+	}
+	r.record(ended(old, 10, 20), now)
+	r.record(ended(recent, 30, 40), now)
+	byAddress := map[string]flowRow{}
+	hours := map[string]int64{}
+	for key, row := range r.take() {
+		byAddress[key.address.String()] = *row
+		hours[key.address.String()] = key.hour
+	}
+	if row := byAddress["192.168.1.5"]; row.connections != 1 || row.sent != 10 || row.received != 20 ||
+		hours["192.168.1.5"] != now.Truncate(time.Hour).Unix() {
+		t.Errorf("the forgotten one, at its end: %+v", row)
+	}
+	if row := byAddress["192.168.1.6"]; row.connections != 0 || row.sent != 30 || row.received != 40 ||
+		hours["192.168.1.6"] != start.Add(maxOpenFlowAge-2*time.Hour).Unix() {
+		t.Errorf("the one still followed, at its end: %+v", row)
+	}
+}
+
+// The pruning of the history, once an hour, forgets the connections followed for longer than maxOpenFlowAge.
+func TestFlowLogsForget(t *testing.T) {
+	f := setup(t)
+	adminID := f.admin()
+	office := f.serverWith(store.AuthKey, func(input *ServerInput) { input.Networks = []string{"192.168.1.0/24"} })
+	peer, err := f.s.CreatePeer(testActor, office.ID, PeerInput{Name: "kiosk", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal := FlowsInternal
+	if _, err := f.s.SetSettings(Actor{ID: adminID}, SettingsInput{FlowLogs: &internal}); err != nil {
+		t.Fatal(err)
+	}
+	followed := func() int {
+		f.s.flows.mu.Lock()
+		defer f.s.flows.mu.Unlock()
+		return len(f.s.flows.open)
+	}
+	f.s.flows.record(flowEvent(1, 6, peer.Address, "192.168.1.5", 445), f.clock.Now())
+	f.s.Tick()
+	if n := followed(); n != 1 {
+		t.Fatalf("a new connection: %d followed", n)
+	}
+	f.clock.advance(maxOpenFlowAge + time.Hour)
+	f.s.Tick()
+	if n := followed(); n != 0 {
+		t.Errorf("after %v: %d followed", maxOpenFlowAge, n)
+	}
+}
+
 // conntrack runs while the flow logs are on: its events are recorded, its losses counted, and the rows are written
 // when it stops.
 func TestFlowLogsWatch(t *testing.T) {

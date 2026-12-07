@@ -19,11 +19,17 @@
   network: compose.yaml drops all the others, forbids gaining new ones and makes its system read-only, so it writes
   only in `./data` and a `/tmp` in memory. Docker creates `./data` for root; a folder made by another user before
   the first start can't be written: `sudo chown root: data`.
+- **It needs a network of its own**, as compose.yaml gives it (or macvlan, or the helper of the routed servers).
+  It refuses to start in the Docker host's network (`network_mode: host`), which it recognizes by its bridges such
+  as `docker0`: there it would remove the host's own WireGuard interfaces and block the traffic the host forwards for
+  its other containers.
 - **The networks behind the server see the address of the Docker host**, not the ones of the peers: the traffic is
   masqueraded twice, by Authway Server and by Docker. For the addresses of the peers, see
   [Routed servers](routed-servers.md).
 - **"Send all the traffic through the tunnel"** on a peer lets it reach everything the host reaches, the internet
-  and the Docker networks included. The other peers reach only the networks of their server.
+  and the Docker networks included: the Docker host itself, its other containers, and the web UI at the host's
+  address. Give such a peer access rules to keep it to the internet and the networks you list: a peer with access
+  rules reaches no other private network. The other peers reach only the networks of their server.
 - **Traffic between peers** is off by default. The peers of a server reach the peers of another server only when
   the server lists it (**Edit > Traffic between peers**), and only that way: for both ways, each one lists the other.
   When the list changes, the peers that don't send all their traffic through the tunnel need their file again: it
@@ -43,9 +49,11 @@
   GitHub Container Registry of the repository at each tag `v<version>` (the version of `cmd/authway-server/main.go`).
   To use it instead of building, replace `build:` in compose.yaml with `image: ghcr.io/phatdo1819/authway-server:0.5.0`.
 - **The certificate of the web UI**: the self-signed one is valid 2 years and made again 30 days before its end (the
-  browsers then warn once more). Your own `data/tls/cert.pem` and `data/tls/key.pem` are loaded within a minute,
-  without a restart; a pair that doesn't load leaves the one before in use. Yours is never replaced: the System page
-  warns 30 days before it expires. Delete both files to get a self-signed one again.
+  browsers then warn once more). Its SHA-256 fingerprint is in the log at every start and every new certificate
+  (`docker compose logs authway-server | grep sha256`), and on the System page: before you accept the browser's
+  warning, check that the fingerprint it shows is the same. Your own `data/tls/cert.pem` and `data/tls/key.pem`
+  are loaded within a minute, without a restart; a pair that doesn't load leaves the one before in use. Yours is
+  never replaced: the System page warns 30 days before it expires. Delete both files to get a self-signed one again.
 - **The System page** shows the host as the container sees it: the processors, the memory and the load are the ones
   of the whole host, the interfaces are the ones of the container (`eth0` carries the tunnels and the web UI, each
   `wg` interface the traffic of the peers inside their tunnels), and the disk is the one of `./data`. Its history is
@@ -70,6 +78,25 @@
     to the version of before.
   - **Without a key**, Authway Server keeps the secrets unencrypted, as earlier versions did, and the System page
     warns.
+  - **The key as a file** instead: an environment variable shows in `docker inspect`, and in `/proc/1/environ` of
+    the container even after Authway Server takes it out of its own environment. To avoid that, put the key in a
+    file only root reads, next to compose.yaml, take `AUTHWAY_SECRETS_KEY` out of `.env`, and give the file as a
+    Docker secret in `compose.override.yaml` (list it in `COMPOSE_FILE` when `.env` has one):
+
+    ```yaml
+    services:
+      authway-server:
+        environment:
+          AUTHWAY_SECRETS_KEY_FILE: /run/secrets/authway_secrets_key
+        secrets: [authway_secrets_key]
+    secrets:
+      authway_secrets_key:
+        file: ./secrets-key
+    ```
+
+    Setting both `AUTHWAY_SECRETS_KEY` and `AUTHWAY_SECRETS_KEY_FILE` stops the start, and so does a file without a
+    key: an empty one would leave the secrets unencrypted without a word. The `reset-admin-*` commands read the key
+    the same way.
   - **A lost key**: put it back from a copy of `.env`. Without one, start Authway Server with an empty data folder
     and restore an encrypted backup: a new key doesn't open a database encrypted with another one.
 - **Backups**: **Settings > Backup and restore** downloads the whole configuration (servers and their keys, peers,
@@ -78,8 +105,8 @@
   the backup. A restore, on this host or on a new one, replaces the whole configuration: the open sessions end, every
   administrator is logged out and logs in again with the accounts of the backup. The history of the logins and of
   the connections, the events and the alerts aren't in the backup, nor the certificate of the web UI. On a new host, log in with the first password
-  printed in the log, choose a new one, then restore: the peers connect again with their configuration files, as
-  long as the host has the same public address and ports.
+  in `data/first-admin-password`, choose a new one, then restore: the peers connect again with their configuration
+  files, as long as the host has the same public address and ports.
 - **The history** (logins, connections, events, alerts) stays 90 days by default: **Settings > General > History**, from 1 day
   to 10 years. Fewer days delete the older rows within seconds.
 - **Flow logs** are off until you turn them on in **Settings > General > Flow logs**: *Internal traffic* records the

@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,7 +141,8 @@ func (c *certificates) renewLocked() bool {
 		return false
 	}
 	c.err = ""
-	c.log.Info("new self-signed certificate for the web UI: the browsers warn about it once more", "until", c.leaf.NotAfter)
+	c.log.Info("new self-signed certificate for the web UI: the browsers warn about it once more", "until", c.leaf.NotAfter,
+		"sha256", fingerprintOf(c.leaf))
 	return true
 }
 
@@ -162,7 +164,8 @@ func (c *certificates) refreshLocked() {
 			return
 		}
 		if !bytes.Equal(before.Raw, c.leaf.Raw) {
-			c.log.Info("certificate of the web UI loaded", "subject", c.leaf.Subject.CommonName, "until", c.leaf.NotAfter)
+			c.log.Info("certificate of the web UI loaded", "subject", c.leaf.Subject.CommonName, "until", c.leaf.NotAfter,
+				"sha256", fingerprintOf(c.leaf))
 		}
 	case certErr != nil || keyErr != nil:
 		err := errors.Join(certErr, keyErr)
@@ -212,7 +215,18 @@ func (c *certificates) info() *system.Certificate {
 	if len(names) == 0 && c.leaf.Subject.CommonName != "" {
 		names = append(names, c.leaf.Subject.CommonName)
 	}
-	return &system.Certificate{NotAfter: c.leaf.NotAfter, SelfSigned: selfSigned(c.leaf), Names: names, Error: c.err}
+	return &system.Certificate{NotAfter: c.leaf.NotAfter, SelfSigned: selfSigned(c.leaf), Names: names,
+		Fingerprint: fingerprintOf(c.leaf), Error: c.err}
+}
+
+// fingerprintOf is the SHA-256 fingerprint of a certificate, as the browsers and openssl show it: AB:CD:...
+func fingerprintOf(leaf *x509.Certificate) string {
+	sum := sha256.Sum256(leaf.Raw)
+	parts := make([]string, len(sum))
+	for index, b := range sum {
+		parts[index] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
 }
 
 // makeLocked writes a new self-signed certificate, valid 2 years, for localhost, the hosts and 127.0.0.1

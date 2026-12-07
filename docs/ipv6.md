@@ -30,4 +30,5 @@
 - **A host whose kernel has no IPv6** (booted with `ipv6.disable=1`) can't start the container with these settings:
   take the line `net.ipv6.conf.all.forwarding=1` and the `networks:` part away from compose.yaml.
 - **The System page** checks IPv6 when a server has it: IPv6 on in the container, forwarding on, a route out.
-- **The web UI** listens on IPv4. For IPv6 put an IPv6 address of the host in `AUTHWAY_UI_ADDRESS`.
+- **The web UI** listens on IPv4. For IPv6 put an IPv6 address of the host in `AUTHWAY_UI_ADDRESS`, with or without
+  brackets: the web UI is then at `https://[that address]:8443`.

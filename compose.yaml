@@ -1,5 +1,6 @@
 # docker compose up -d --build
-# The first administrator and its password are printed once in: docker compose logs authway-server
+# The first administrator and its password are in data/first-admin-password (sudo cat data/first-admin-password),
+# until the password is changed. They never go in the log
 #
 # The settings of this file can go in a file .env next to it, so this one stays as it is (install.sh writes them):
 #   AUTHWAY_PUBLIC_HOST=vpn.example.com  the public name or IP of this host, where the peers connect: the default of
@@ -10,7 +11,9 @@
 #   TZ=Europe/Rome                     the time zone of the log and of the System page (UTC if empty)
 #   AUTHWAY_SECRETS_KEY=<base64>       the key that encrypts the secrets in the database (the private keys, the
 #                                      authenticators, the password of Active Directory): 32 random bytes in base64,
-#                                      as head -c 32 /dev/urandom | base64 makes them. Keep a copy away from this host
+#                                      as head -c 32 /dev/urandom | base64 makes them. Keep a copy away from this host.
+#                                      Or a file with it, as a Docker secret: AUTHWAY_SECRETS_KEY_FILE in
+#                                      docs/good-to-know.md
 services:
   authway-server:
     build:

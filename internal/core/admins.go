@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -101,8 +102,8 @@ func as(admin *store.Admin, by Actor) Actor {
 }
 
 // EnsureAdmin creates the first administrator when there is none, with the password given or a random one, and
-// returns that password; "" when an administrator exists. A random password is in the log of the container: the
-// administrator changes it at the first login.
+// returns that password; "" when an administrator exists. A random password goes in the file of
+// Options.FirstPassword, never in the log: the administrator changes it at the first login.
 func (s *Service) EnsureAdmin(username, password string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,6 +114,12 @@ func (s *Service) EnsureAdmin(username, password string) (string, error) {
 	generated := password == ""
 	if generated {
 		password = secret.Password(16)
+		// before the administrator exists: a password that nobody can read never gets in the database
+		if s.opts.FirstPassword != "" {
+			if err := saveFirstPassword(s.opts.FirstPassword, username, password); err != nil {
+				return "", fmt.Errorf("can't write the first password in %s: %w", s.opts.FirstPassword, err)
+			}
+		}
 	}
 	hash, err := secret.HashPassword(password)
 	if err != nil {
@@ -501,6 +508,8 @@ func (s *Service) ChangeAdminPassword(by Actor, current, password string) error 
 		return notFound(err)
 	}
 	s.changeLocked(as(admin, by), adminEvent("admin_password_changed", admin.Username, "", ""))
+	// the first administrator changes the random password at the first login: the file of it can go
+	s.removeFirstPasswordLocked()
 	return nil
 }
 

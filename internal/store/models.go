@@ -578,6 +578,14 @@ func (t *Tx) Peer(id int64) (*Peer, error) {
 	return p, notFound(err)
 }
 
+// PeerByAddress returns the peer of a server that has an address of its VPN network, as netip writes it. It reads that
+// one row through the index of the unique addresses of each server: the requests of the peers ask for it, and reading
+// every peer of the server each time would cost more with each peer.
+func (t *Tx) PeerByAddress(serverID int64, address string) (*Peer, error) {
+	p, err := t.scanPeer(t.q.QueryRow("SELECT "+peerColumns+" FROM peers WHERE server_id = ? AND address = ?", serverID, address))
+	return p, notFound(err)
+}
+
 func (t *Tx) CreatePeer(p *Peer) error {
 	result, err := t.q.Exec("INSERT INTO peers (id, server_id, name, enabled, user_id, address, private_key, public_key, preshared_key, route_all, blocked, created_at, updated_at, access, updated_by, device_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		nullID(p.ID), p.ServerID, p.Name, boolInt(p.Enabled), nullID(p.UserID), p.Address, t.secrets.seal(p.PrivateKey, columnPeerKey),
@@ -627,6 +635,13 @@ func (t *Tx) querySessions(query string, args ...any) ([]Session, error) {
 // OpenSessions returns the sessions that haven't ended.
 func (t *Tx) OpenSessions() ([]Session, error) {
 	return t.querySessions("WHERE ended_at = 0 ORDER BY started_at")
+}
+
+// OpenSessionsOf returns the open sessions of one peer, in the order of OpenSessions: one at most, as the logins keep
+// it. The requests of a peer ask for it: it reads the index of the open sessions (sessions_open_by_peer), so its cost
+// doesn't grow with the peers logged in.
+func (t *Tx) OpenSessionsOf(peerID int64) ([]Session, error) {
+	return t.querySessions("WHERE ended_at = 0 AND peer_id = ? ORDER BY started_at", peerID)
 }
 
 // EndedSessions returns the latest sessions that ended, the newest first.

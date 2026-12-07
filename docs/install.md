@@ -42,7 +42,7 @@ Then it:
    [The secrets in the database](good-to-know.md#data-backups-and-history));
 5. builds the image;
 6. starts Authway Server, waits until it's healthy, and prints the first administrator, its password, the address of
-   the web UI, and what to do next.
+   the web UI with the fingerprint of its certificate, and what to do next.
 
 To ask nothing, give the addresses, or let it find them:
 
@@ -96,15 +96,20 @@ sudo modprobe wireguard && echo wireguard | sudo tee /etc/modules-load.d/authway
 printf '%s\n' AUTHWAY_PUBLIC_HOST=vpn.example.com AUTHWAY_UI_ADDRESS=192.168.1.10 TZ=Europe/Rome > .env
 echo "AUTHWAY_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)" >> .env && chmod 600 .env
 docker compose up -d --build
-docker compose logs authway-server
+sudo cat data/first-admin-password
+docker compose logs authway-server | grep sha256
 ```
 
-The log prints the first administrator and its random password, once:
+The file has the first administrator and its random password. Only root can read it, it never goes in the log, and
+Authway Server deletes it once the password is changed:
 
 ```
-  First administrator of the web UI: admin
-  Password: ...
+Username: admin
+Password: ...
 ```
+
+The last command shows the SHA-256 fingerprint of the web UI's certificate. The first time you open the web UI, the
+browser warns about the self-signed certificate: check that the fingerprint it shows is the same before you accept it.
 
 To set the first password yourself instead, start the first time with `AUTHWAY_ADMIN_PASSWORD` in the environment.
 

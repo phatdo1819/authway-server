@@ -22,8 +22,8 @@ import (
 // backups: they belong to this server, as the history does.
 //
 // What it costs: one process, conntrack, reads the events of the kernel; nothing changes in the path of the packets.
-// The memory is bounded (maxOpenFlows, maxPendingFlows, maxFlowNames), the table too (MaxFlowRows, and the days of
-// the settings), and what doesn't fit is counted, for the System page.
+// The memory is bounded (maxOpenFlows and maxOpenFlowAge, maxPendingFlows, maxFlowNames), the table too (MaxFlowRows,
+// and the days of the settings), and what doesn't fit is counted, for the System page.
 
 const (
 	FlowsOff      = "off"
@@ -35,8 +35,12 @@ const (
 	// the most rows of the flow logs: past it, the oldest hours go at the next pruning. About 180 bytes a row
 	MaxFlowRows = 1_000_000
 
-	// connections followed from their start to their end, for their bytes: past it, the bytes of the new ones are lost
+	// connections followed from their start to their end, for their bytes: past it, a new one is counted at its end,
+	// with its bytes, in the hour it ends
 	maxOpenFlows = 200_000
+	// a connection followed for about this long is forgotten: its end was lost, when the kernel dropped events or
+	// conntrack wasn't running. One that still runs is counted again at its end
+	maxOpenFlowAge = 7 * 24 * time.Hour
 	// rows waiting for the next writing: past it, the new destinations of the minute are lost
 	maxPendingFlows = 50_000
 	// destinations whose name is known, from the DNS answers of the peers: past it, the names start again
@@ -187,23 +191,28 @@ func (r *flowRecorder) record(e flows.Event, now time.Time) {
 		return
 	}
 	if e.New {
+		// the kernel gives the ID to a new connection: the one followed with it is over, its end was lost. Else the
+		// end of this one would add its bytes to the row of that one, even when this one isn't of a peer
+		delete(r.open, e.ID)
 		key, peer, name, ok := r.match(e, now)
 		if !ok {
+			return
+		}
+		// no room to follow it: counted at its end, once, with its bytes
+		if len(r.open) >= maxOpenFlows {
 			return
 		}
 		if row := r.row(key, peer, name, now.Unix()); row != nil {
 			row.connections++
 		}
-		if len(r.open) < maxOpenFlows {
-			r.open[e.ID] = openFlow{key: key, peer: peer, name: name}
-		}
+		r.open[e.ID] = openFlow{key: key, peer: peer, name: name}
 		return
 	}
 	flow, known := r.open[e.ID]
 	if known {
 		delete(r.open, e.ID)
 	} else {
-		// started before Authway Server watched, or when there was no room: counted at its end
+		// started before Authway Server watched, when there was no room, or forgotten (see forget): counted at its end
 		key, peer, name, ok := r.match(e, now)
 		if !ok {
 			return
@@ -219,6 +228,19 @@ func (r *flowRecorder) record(e flows.Event, now time.Time) {
 	}
 	row.sent += int64(e.Sent)
 	row.received += int64(e.Received)
+}
+
+// forget drops the connections followed for longer than maxOpenFlowAge, by the hour of their start in their key: the
+// room they take is for the new ones. Once an hour, with the pruning of the history
+func (r *flowRecorder) forget(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before := now.Add(-maxOpenFlowAge).Unix()
+	for id, flow := range r.open {
+		if flow.key.hour < before {
+			delete(r.open, id)
+		}
+	}
 }
 
 // take is the rows that wait, for their writing

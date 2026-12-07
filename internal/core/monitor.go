@@ -131,5 +131,7 @@ func (s *Service) Tick() {
 		if err := q.PruneFlows(now.AddDate(0, 0, -s.flowDaysLocked()).Unix(), MaxFlowRows); err != nil {
 			s.log.Error("can't prune the history", "table", "flows", "error", err)
 		}
+		// and they forget the connections they followed for a week: their end was lost
+		s.flows.forget(now)
 	}
 }

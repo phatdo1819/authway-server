@@ -1,5 +1,9 @@
 # The tests of Authway Server, with the race detector, and the check of the known vulnerabilities, for every push to
-# main and every pull request. The image workflow runs them too, before it builds.
+# main, every pull request, and once a week: a vulnerability found since the last push shows up without one. The image
+# workflow runs them too, before it builds.
+#
+# The actions are pinned to the commit of their release, written after it: a tag moved in their repository can't
+# change what runs here. To update one, take the commit of its new release: git ls-remote --tags <its repository>.
 name: test
 
 on:
@@ -7,6 +11,9 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+  # Mondays, 06:17 UTC
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -14,12 +21,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest Go that go.mod allows, and the Go of the Dockerfile, which builds the image: each at its latest
+        # release
+        go: ["1.26.x", "1.27.x"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v7
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -33,13 +47,21 @@ jobs:
   vulnerabilities:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # the Go of the Dockerfile, at its latest release: the image is built with it, so its standard library is the
       # one to check
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.x
           check-latest: true
       # the vulnerabilities known to vuln.go.dev, in Go and in the modules: only the ones the code calls fail the check
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # the packages of the web UI that the image ships (not the tools of the build), from the lock file: high and
+      # critical ones fail the check
+      - name: Known vulnerabilities of the web UI
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high

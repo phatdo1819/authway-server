@@ -356,6 +356,12 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec("CREATE INDEX IF NOT EXISTS connections_by_peer ON connections (peer_id, last_seen, id)"); err != nil {
 		return fmt.Errorf("index of the connections: %w", err)
 	}
+	// the open session of a peer, for OpenSessionsOf: each request of a peer to the login page, and each DNS query of a
+	// peer with names, asks for it. Only the open sessions are in it, so it stays small. An index too, as above
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS sessions_open_by_peer ON sessions (peer_id, started_at)
+		WHERE ended_at = 0`); err != nil {
+		return fmt.Errorf("index of the sessions: %w", err)
+	}
 	return nil
 }
 

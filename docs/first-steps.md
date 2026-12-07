@@ -4,9 +4,10 @@
 
 Once Authway Server is [installed](install.md):
 
-1. **Log in**: open `https://<the address of the host>:8443`, accept the self-signed certificate, and log in with the
-   first administrator and the password that the install script printed (the log has them, after an install by
-   hand). The web UI asks for a new password first.
+1. **Log in**: open `https://<the address of the host>:8443`, accept the self-signed certificate once its fingerprint
+   matches the one the install script printed, and log in with the first administrator and the password that the
+   script printed (after an install by hand, `sudo cat data/first-admin-password` shows them). The web UI asks for a
+   new password first.
 2. **Secure the administration**: **your account**, your name at the bottom of the menu, sets up your authenticator
    app. In **Settings > Logins**, check the password policy, and require an authenticator of every administrator if you want.
    **Administrators** adds the other administrators, each with its role.

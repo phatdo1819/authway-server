@@ -501,6 +501,13 @@ set_env() { # key value: replaces the line of the key, or adds one
 local_addresses() {
 	ip -o address show | awk '{ split($4, a, "/"); print a[1] }'
 }
+# an address as the host of a URL: an IPv6 one in brackets
+url_host() { # address
+	case $1 in
+	*:*) printf '[%s]\n' "$1" ;;
+	*) printf '%s\n' "$1" ;;
+	esac
+}
 
 step "Settings, in $ENV_FILE"
 detected=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
@@ -508,7 +515,10 @@ detected=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/
 if [ -z "$UI_ADDRESS" ]; then
 	UI_ADDRESS=$(ask "Address of this host in the local network, for the web UI" "${detected:-0.0.0.0}")
 fi
-if [ "$UI_ADDRESS" != 0.0.0.0 ] && ! local_addresses | grep -qx "$UI_ADDRESS"; then
+# an IPv6 address can come in brackets, as in a URL: without them, as ip shows it (compose.yaml takes both)
+UI_ADDRESS=${UI_ADDRESS#\[}
+UI_ADDRESS=${UI_ADDRESS%\]}
+if [ "$UI_ADDRESS" != 0.0.0.0 ] && ! local_addresses | grep -qxF "$UI_ADDRESS"; then
 	die "$UI_ADDRESS isn't an address of this host. Its addresses: $(local_addresses | tr '\n' ' ')"
 fi
 [ "$UI_ADDRESS" != 0.0.0.0 ] || warn "the web UI listens on every address of this host: keep port 8443 closed to the internet"
@@ -654,15 +664,28 @@ lan_address=${detected:-<the address of this host>}
 
 step "Done"
 if [ "$UPGRADE" = no ]; then
-	user=$(docker logs authway-server 2>&1 | sed -n 's/^  First administrator of the web UI: //p' | tail -1)
-	password=$(docker logs authway-server 2>&1 | sed -n 's/^  Password: //p' | tail -1)
+	# the first administrator and its random password are in a file only root reads, not in the log, until the password
+	# is changed
+	first=$DIR/data/first-admin-password
+	user=$(sed -n 's/^Username: //p' "$first" 2>/dev/null | tail -1)
+	password=$(sed -n 's/^Password: //p' "$first" 2>/dev/null | tail -1)
+	if [ -z "$password" ]; then
+		# an image of 0.5.0 or before, from --image, prints them in its log
+		user=$(docker logs authway-server 2>&1 | sed -n 's/^  First administrator of the web UI: //p' | tail -1)
+		password=$(docker logs authway-server 2>&1 | sed -n 's/^  Password: //p' | tail -1)
+		first=""
+	fi
 	if [ -n "$password" ]; then
 		info "First administrator: ${BOLD}$user${RESET}"
 		info "Password:            ${BOLD}$password${RESET}   (the web UI asks for a new one at the first login)"
+		[ -z "$first" ] || info "                     It's also in $first until it's changed."
 		info ""
 	fi
 fi
-info "Web UI:   ${BOLD}https://$web_host:8443${RESET}   (accept the self-signed certificate)"
+# the fingerprint of the certificate, from the log: compared with the one the browser shows before its warning is accepted
+fingerprint=$(docker logs authway-server 2>&1 | sed -n 's/.*msg="certificate of the web UI" sha256=\([0-9A-F:]*\).*/\1/p' | tail -1)
+info "Web UI:   ${BOLD}https://$(url_host "$web_host"):8443${RESET}   (accept the self-signed certificate)"
+[ -z "$fingerprint" ] || info "          Before you accept it, check that your browser shows this SHA-256 fingerprint: $fingerprint"
 info "Folder:   $DIR   (settings in .env, data in data/)"
 if [ "$NEW_KEY" = yes ]; then
 	info ""

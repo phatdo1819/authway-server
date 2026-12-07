@@ -45,16 +45,18 @@ func (s *Service) findPeerLocked(address netip.Addr, host string) (*store.Server
 	if !ok || !peer4.IsValid() || !server.Enabled || !server.Gated() || !s.ownHost(server, host) {
 		return nil, nil, false
 	}
-	peers, err := q.Peers(server.ID)
+	// that peer only: every request of the login page and of the apps asks
+	peer, err := q.PeerByAddress(server.ID, peer4.String())
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Error("can't read the peer of an address", "address", peer4, "error", err)
+		}
 		return nil, nil, false
 	}
-	for i := range peers {
-		if peers[i].Enabled && peers[i].Address == peer4.String() {
-			return server, &peers[i], true
-		}
+	if !peer.Enabled {
+		return nil, nil, false
 	}
-	return nil, nil, false
+	return server, peer, true
 }
 
 // ownHost tells whether the host a page was asked with is an address of the server in its tunnel, with the port of
@@ -83,17 +85,13 @@ func (s *Service) ownHost(server *store.Server, host string) bool {
 	return tunnel6.IsValid() && address == serverAddress(tunnel6)
 }
 
+// openSessionOfLocked returns the open session of a peer: the first one OpenSessions would list for it
 func (s *Service) openSessionOfLocked(peerID int64) (*store.Session, bool) {
-	sessions, err := s.db.Q().OpenSessions()
-	if err != nil {
+	sessions, err := s.db.Q().OpenSessionsOf(peerID)
+	if err != nil || len(sessions) == 0 {
 		return nil, false
 	}
-	for _, session := range sessions {
-		if session.PeerID == peerID {
-			return &session, true
-		}
-	}
-	return nil, false
+	return &sessions[0], true
 }
 
 // freshStatsLocked reads WireGuard now: the request just came through the tunnel, so the endpoint of the peer is

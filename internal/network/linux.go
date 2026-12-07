@@ -34,6 +34,18 @@ func NewSystem(log *slog.Logger) (Network, error) {
 			return nil, fmt.Errorf("%s isn't installed: the image needs iproute2 and nftables", tool)
 		}
 	}
+	// before anything changes: never in the network of the Docker host (see namespace.go)
+	output, err := capture("ip", "-j", "link", "show", "type", "bridge")
+	if err != nil {
+		return nil, fmt.Errorf("can't list the interfaces of the network: %w", err)
+	}
+	bridges, err := bridgesOf(output)
+	if err != nil {
+		return nil, err
+	}
+	if len(bridges) > 0 {
+		return nil, sharedNetworkError(bridges)
+	}
 	client, err := wgctrl.New()
 	if err != nil {
 		return nil, fmt.Errorf("WireGuard control: %w", err)

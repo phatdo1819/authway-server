@@ -38,7 +38,10 @@
 
 The container has a network namespace of its own: the WireGuard interfaces `wg0`, `wg1`... and the nftables table
 `inet authway` live there, and nothing of the host changes. Docker keeps its own rules in the same namespace, in its
-own tables, which this table never touches.
+own tables, which this table never touches. `network.NewSystem` checks it before it changes anything: a namespace
+with bridges (`ip -j link show type bridge`), such as the Docker host's with `docker0`, stops the start. There the
+`forward` chain, policy drop, would block what the host forwards for its other containers, and `Apply` would remove
+the WireGuard interfaces it doesn't know, the host's own ones (`internal/network/namespace.go`).
 
 `Apply` replaces the whole table in one nftables transaction (`table`, `delete table`, `table { ... }` in one
 `nft -f`): the old rules stay until the new ones are all in. The open sessions are in the script, so a change keeps
@@ -589,12 +592,16 @@ the tunnels, to the stand-in network, or to an address that a name of its access
 `learnLocked`, even while the flow logs are off; its name is kept in the row, the latest one asked for an address of
 several names); with `all`, every one. The connections add up in memory by hour, peer,
 protocol, address and port (`flowRecorder`, with a lock of its own), each with its first and last time; the end of
-a connection adds its bytes to the row of its start, or counts it then when it started before the flow logs did.
+a connection adds its bytes to the row of its start. A connection that wasn't followed from its start counts at its
+end, in the row of that hour: it started before the flow logs did, or when 200,000 were followed already. A new
+connection with the ID of one followed ends that one, whose end was lost.
 Every minute (`flows.Interval`) the rows go to the database in one transaction, outside the lock of the service:
 `AddFlow` adds them to the rows of the same key (`flows_by_key`, unique), so a row of an hour sums its minutes.
 
-**What it costs.** Memory: at most 200,000 connections followed for their bytes, 50,000 rows between two writings,
-65,536 names; past them, the bytes of a connection or a row of a minute are lost and counted (`dropped`). Disk: about
+**What it costs.** Memory: at most 200,000 connections followed for their bytes, each for a week at most: the end of
+one can be lost (the kernel dropped it, or conntrack wasn't running), so the hourly pruning of the history forgets it
+then, and if it still runs it counts again at its end. 50,000 rows between two writings: past them, a row of a
+minute is lost and counted (`dropped`). 65,536 names: past them, they start again. Disk: about
 180 bytes a row, at most `MaxFlowRows`, a million: every hour, the rows older than `flow_days` go, then the oldest
 hours past a million. The database: one transaction a minute. `GET /api/flows` (filter as the other lists, search in
 the names, the addresses and the ports, by `last_at`), `GET /api/flows/csv`, `GET /api/flows/status` →
@@ -902,7 +909,10 @@ opened before the restore never runs as the administrator that has its id now.
 bytes in base64 in `.env` (`install.sh` makes it once), apart from the data folder: `servers.private_key`,
 `peers.private_key`, `peers.preshared_key`, `users.totp_secret`, `admins.totp_secret`, and the meta value
 `directory`, the settings of Active Directory with the password of its service account. The server reads the key
-once and takes it out of its environment, like `AUTHWAY_ADMIN_PASSWORD`: the commands it starts don't get it.
+once and takes it out of its environment, like `AUTHWAY_ADMIN_PASSWORD`: the commands it starts don't get it. That
+doesn't hide it from `docker inspect`, nor from `/proc/1/environ`, which keeps the environment the process started
+with: `AUTHWAY_SECRETS_KEY_FILE` names a file with the key instead, a Docker secret say (read up to 4 KiB; both set,
+or a file without a key, stop the start).
 
 - **The encryption**: AES-256-GCM with a key derived from the one given (HKDF-SHA256), a random nonce for each
   value, and the name of the column (`peers.private_key`, `meta.directory`) as additional data: a value moved to
@@ -962,8 +972,10 @@ background, and refreshes at once when it's shown again.
   server with its own, from the time of the answer: past 30 seconds, the clock check is a warning.
 - **The log**: the logger writes to the standard output, the log of the container, and keeps the latest 500 lines
   and the latest 200 warnings and errors in memory, with their attributes as the text handler writes them. Nothing
-  secret is logged (the password of the first administrator is printed apart), so the read-only administrators can
-  read them.
+  secret is logged, so the read-only administrators can read them: the random password of the first administrator
+  goes in `data/first-admin-password` instead (0600, written before the administrator exists, deleted once a password
+  is changed, and at a start when no administrator still has to change theirs, `internal/core/firstpassword.go`).
+  The log has the SHA-256 fingerprint of the certificate of the web UI, at every start and every new certificate.
 
 `GET /api/system/history?range=<seconds>&since=<unix>` answers the points of the range, from the points of 5 seconds
 up to an hour and of a minute past it, after `since` only: the page asks once for the range, then only for the new

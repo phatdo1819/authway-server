@@ -35,6 +35,29 @@ func schemaOf(t *testing.T, path string) int {
 	return version
 }
 
+// queryPlan is the plan SQLite chooses for a query, its steps joined by "; "
+func queryPlan(t *testing.T, s *Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "; ")
+}
+
 // The lock mode off of up to 0.2.0 is written as roaming when the database opens, without a change of the schema.
 func TestLockOffRewritten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "authway.db")
@@ -156,21 +179,91 @@ func TestLatestConnections(t *testing.T) {
 		}
 	}
 	// straight from the index, without sorting the history
-	rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT id FROM connections WHERE peer_id = ? ORDER BY last_seen DESC, id DESC LIMIT 1", 1)
+	text := queryPlan(t, s, "SELECT id FROM connections WHERE peer_id = ? ORDER BY last_seen DESC, id DESC LIMIT 1", 1)
+	if !strings.Contains(text, "connections_by_peer") || strings.Contains(text, "TEMP B-TREE") {
+		t.Errorf("query plan: %s", text)
+	}
+}
+
+// PeerByAddress finds the one peer of a server with an address, through the index of the unique addresses: its cost
+// doesn't grow with the peers of the server.
+func TestPeerByAddress(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "authway.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+	defer s.Close()
+	var servers [2]int64
+	for index := range servers {
+		server := &Server{Name: fmt.Sprintf("s%d", index), Interface: fmt.Sprintf("wg%d", index), Enabled: true,
+			ListenPort: 51820 + index, PublicHost: "vpn.example.com", PrivateKey: "key", Network: fmt.Sprintf("10.8.%d.0/24", index)}
+		if err := s.Q().CreateServer(server); err != nil {
 			t.Fatal(err)
 		}
-		plan = append(plan, detail)
+		servers[index] = server.ID
 	}
-	if text := strings.Join(plan, "; "); !strings.Contains(text, "connections_by_peer") || strings.Contains(text, "TEMP B-TREE") {
+	// the same address on both servers: each one has its own
+	for index, serverID := range servers {
+		for host := 2; host <= 4; host++ {
+			peer := &Peer{ServerID: serverID, Name: fmt.Sprintf("p%d", host), Enabled: true,
+				Address: fmt.Sprintf("10.8.%d.%d", index, host), PrivateKey: "private", PublicKey: fmt.Sprintf("public %d %d", index, host),
+				PresharedKey: "preshared"}
+			if err := s.Q().CreatePeer(peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	peer, err := s.Q().PeerByAddress(servers[1], "10.8.1.3")
+	if err != nil || peer.ServerID != servers[1] || peer.Name != "p3" || peer.PrivateKey != "private" {
+		t.Fatalf("found %+v, %v", peer, err)
+	}
+	for _, missing := range []struct {
+		server  int64
+		address string
+	}{{servers[0], "10.8.1.3"}, {servers[1], "10.8.1.9"}, {servers[1] + 10, "10.8.1.3"}} {
+		if _, err := s.Q().PeerByAddress(missing.server, missing.address); err != ErrNotFound {
+			t.Errorf("server %d, %s: %v", missing.server, missing.address, err)
+		}
+	}
+	// one search of the index, not a scan of the peers
+	text := queryPlan(t, s, "SELECT "+peerColumns+" FROM peers WHERE server_id = ? AND address = ?", 1, "10.8.0.2")
+	if !strings.Contains(text, "SEARCH peers USING INDEX sqlite_autoindex_peers") || !strings.Contains(text, "server_id=? AND address=?") {
+		t.Errorf("query plan: %s", text)
+	}
+}
+
+// OpenSessionsOf gives the open sessions of one peer only, in the order of OpenSessions.
+func TestOpenSessionsOf(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "authway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	add := func(peer, started int64) int64 {
+		session := &Session{ServerID: 1, PeerID: peer, UserID: 1, ServerName: "s", PeerName: "p", Username: "u",
+			Address: "10.8.0.2", StartedAt: started, ExpiresAt: started + 3600}
+		if err := s.Q().CreateSession(session); err != nil {
+			t.Fatal(err)
+		}
+		return session.ID
+	}
+	later, other, ended, earlier := add(7, 200), add(8, 100), add(7, 50), add(7, 150)
+	if err := s.Q().EndSession(ended, 300, "logout"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Q().OpenSessionsOf(7)
+	if err != nil || len(list) != 2 || list[0].ID != earlier || list[1].ID != later {
+		t.Fatalf("peer 7: %+v %v", list, err)
+	}
+	if list, err := s.Q().OpenSessionsOf(8); err != nil || len(list) != 1 || list[0].ID != other {
+		t.Errorf("peer 8: %+v %v", list, err)
+	}
+	if list, err := s.Q().OpenSessionsOf(9); err != nil || len(list) != 0 {
+		t.Errorf("peer 9: %+v %v", list, err)
+	}
+	// one search of the index of the open sessions, already in order: not a read of the open sessions of every peer
+	text := queryPlan(t, s, "SELECT "+sessionColumns+" FROM sessions WHERE ended_at = 0 AND peer_id = ? ORDER BY started_at", 7)
+	if !strings.Contains(text, "SEARCH sessions USING INDEX sessions_open_by_peer (peer_id=?)") || strings.Contains(text, "TEMP B-TREE") {
 		t.Errorf("query plan: %s", text)
 	}
 }

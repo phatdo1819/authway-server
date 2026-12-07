@@ -158,6 +158,9 @@ type Options struct {
 	System *system.Monitor
 	// the folder shared with the helper of the Docker host, for the routed servers on a Docker bridge: "", no helper
 	HostRoutes string
+	// the file of the random password of the first administrator, in the data folder, until it's changed (see
+	// firstpassword.go): "", none, EnsureAdmin only returns it
+	FirstPassword string
 	// reads Active Directory, for its users: nil, no directory
 	Directory directory.Client
 	// watches the connections of the peers for the flow logs, flows.Watch, and tells whether the kernel counts their
@@ -304,6 +307,7 @@ func New(db *store.Store, net network.Network, opts Options) (*Service, error) {
 	defer s.mu.Unlock()
 	s.loadUsedCodesLocked()
 	s.loadNamesLocked()
+	s.cleanFirstPasswordLocked()
 	if err := s.checkSessionsLocked(EndServerChanged); err != nil {
 		return nil, err
 	}

@@ -238,15 +238,19 @@ func keyOf(publicKey string) wgtypes.Key {
 // when not 0, limits it to one peer.
 func (s *Service) followLocked(stats map[wgtypes.Key]network.PeerStats, onlyPeer int64) {
 	q := s.db.Q()
-	sessions, err := q.OpenSessions()
+	var sessions []store.Session
+	var err error
+	if onlyPeer != 0 {
+		// a request of that peer: its sessions only, not every open one
+		sessions, err = q.OpenSessionsOf(onlyPeer)
+	} else {
+		sessions, err = q.OpenSessions()
+	}
 	if err != nil {
 		s.log.Error("can't read the sessions", "error", err)
 		return
 	}
 	for _, session := range sessions {
-		if onlyPeer != 0 && session.PeerID != onlyPeer {
-			continue
-		}
 		server, err := q.Server(session.ServerID)
 		if err != nil {
 			continue

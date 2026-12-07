@@ -424,7 +424,8 @@ export interface SystemSnapshot {
   // max 0: unknown
   conntrack: { count: number; max: number }
   // null without HTTPS, behind a reverse proxy
-  certificate: { not_after: number; self_signed: boolean; names: string[]; error: string } | null
+  // fingerprint: the SHA-256 of the certificate as browsers show it, AB:CD:...
+  certificate: { not_after: number; self_signed: boolean; names: string[]; fingerprint: string; error: string } | null
   checks: SystemCheck[]
 }
 

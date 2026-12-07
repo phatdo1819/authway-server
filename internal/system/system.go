@@ -99,6 +99,8 @@ type Certificate struct {
 	NotAfter   time.Time
 	SelfSigned bool
 	Names      []string
+	// the SHA-256 of the certificate, as the browsers show it: AB:CD:..., to check before accepting a self-signed one
+	Fingerprint string
 	// why the files couldn't be loaded the latest time: the certificate before is still used
 	Error string
 }
@@ -158,10 +160,11 @@ type Snapshot struct {
 }
 
 type CertificateView struct {
-	NotAfter   int64    `json:"not_after"`
-	SelfSigned bool     `json:"self_signed"`
-	Names      []string `json:"names"`
-	Error      string   `json:"error"`
+	NotAfter    int64    `json:"not_after"`
+	SelfSigned  bool     `json:"self_signed"`
+	Names       []string `json:"names"`
+	Fingerprint string   `json:"fingerprint"`
+	Error       string   `json:"error"`
 }
 
 type Host struct {
@@ -557,7 +560,7 @@ func (m *Monitor) Snapshot(state State) Snapshot {
 	if m.opts.Certificate != nil {
 		if certificate := m.opts.Certificate(); certificate != nil {
 			snapshot.Certificate = &CertificateView{NotAfter: certificate.NotAfter.Unix(), SelfSigned: certificate.SelfSigned,
-				Names: certificate.Names, Error: certificate.Error}
+				Names: certificate.Names, Fingerprint: certificate.Fingerprint, Error: certificate.Error}
 			if snapshot.Certificate.Names == nil {
 				snapshot.Certificate.Names = []string{}
 			}

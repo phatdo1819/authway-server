@@ -124,7 +124,7 @@ func parseConfig(args []string) (config, bool, error) {
 	c.adminPassword = os.Getenv("AUTHWAY_ADMIN_PASSWORD")
 	os.Unsetenv("AUTHWAY_ADMIN_PASSWORD")
 	// the key of the secrets in the database too
-	c.secretsKey, err = secretsKey(os.Getenv("AUTHWAY_SECRETS_KEY"))
+	c.secretsKey, err = secretsKeyFromEnvironment()
 	os.Unsetenv("AUTHWAY_SECRETS_KEY")
 	if err != nil {
 		return c, false, err
@@ -158,13 +158,49 @@ func secretsKey(text string) ([]byte, error) {
 	return key, nil
 }
 
+// maxSecretsKeyFile is the most read of the file of AUTHWAY_SECRETS_KEY_FILE: a key is 44 characters, and a path such
+// as /dev/urandom must not keep the start reading forever
+const maxSecretsKeyFile = 4096
+
+// secretsKeyFromEnvironment reads the key of the secrets in the database: AUTHWAY_SECRETS_KEY, or the file that
+// AUTHWAY_SECRETS_KEY_FILE names, a Docker secret say, which keeps the key out of docker inspect and of the
+// environment of the process. nil with neither.
+func secretsKeyFromEnvironment() ([]byte, error) {
+	text := os.Getenv("AUTHWAY_SECRETS_KEY")
+	path := strings.TrimSpace(os.Getenv("AUTHWAY_SECRETS_KEY_FILE"))
+	if path == "" {
+		return secretsKey(text)
+	}
+	if strings.TrimSpace(text) != "" {
+		return nil, errors.New("set AUTHWAY_SECRETS_KEY or AUTHWAY_SECRETS_KEY_FILE, not both")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("AUTHWAY_SECRETS_KEY_FILE: %w", err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretsKeyFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("AUTHWAY_SECRETS_KEY_FILE: %w", err)
+	}
+	// an empty file would mean no key: the secrets would stay unencrypted without a word
+	if len(data) > maxSecretsKeyFile || strings.TrimSpace(string(data)) == "" {
+		return nil, fmt.Errorf("AUTHWAY_SECRETS_KEY_FILE: %s must hold the key, 32 random bytes in base64, as head -c 32 /dev/urandom | base64 makes them", path)
+	}
+	key, err := secretsKey(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("AUTHWAY_SECRETS_KEY_FILE: %s must hold the key, 32 random bytes in base64, as head -c 32 /dev/urandom | base64 makes them", path)
+	}
+	return key, nil
+}
+
 // secretsProblem says what's wrong with the key of the secrets in the database, and what to do
 func secretsProblem(err error) string {
 	switch {
 	case errors.Is(err, store.ErrSecretsKeyMissing):
-		return "they're encrypted: AUTHWAY_SECRETS_KEY must have the key they were encrypted with"
+		return "they're encrypted: AUTHWAY_SECRETS_KEY, or the file of AUTHWAY_SECRETS_KEY_FILE, must have the key they were encrypted with"
 	case errors.Is(err, store.ErrSecretsKeyWrong):
-		return "AUTHWAY_SECRETS_KEY isn't the key they were encrypted with"
+		return "the key of AUTHWAY_SECRETS_KEY or AUTHWAY_SECRETS_KEY_FILE isn't the one they were encrypted with"
 	}
 	return err.Error()
 }
@@ -356,6 +392,9 @@ func run(args []string) int {
 		if created {
 			log.Info("self-signed certificate made for the web UI: replace tls/cert.pem and tls/key.pem in the data folder with your own, no restart needed")
 		}
+		// from the host, a source to trust: the browser shows the same before its warning about a self-signed one is
+		// accepted
+		log.Info("certificate of the web UI", "sha256", certs.info().Fingerprint)
 	}
 	systemOptions := system.Options{DataDir: c.data, Version: version, Log: ring, Now: time.Now}
 	if certs != nil {
@@ -407,7 +446,7 @@ func run(args []string) int {
 	options := core.Options{
 		LoginPort: c.loginPort, RedirectPort: c.redirectPort, DNSPort: c.dnsPort, ResolverPort: c.resolverPort, PublicHost: c.publicHost,
 		StandIns: c.standIns, Lookup: names.Ask, Version: version, Log: log, System: monitor, HostRoutes: c.hostRoutes,
-		Directory: directory.LDAP{},
+		Directory: directory.LDAP{}, FirstPassword: filepath.Join(c.data, core.FirstPasswordFile),
 	}
 	// the flow logs read the connection tracking of the kernel: not on the fake network
 	if !c.fakeNetwork {
@@ -425,7 +464,9 @@ func run(args []string) int {
 	}
 	switch {
 	case password != "" && c.adminPassword == "":
-		fmt.Printf("\n  First administrator of the web UI: %s\n  Password: %s\n  The web UI asks for a new one at the first login.\n\n", c.adminUser, password)
+		// not the password itself: the log of the container keeps it
+		log.Info("first administrator created: its password is in the data folder, in "+core.FirstPasswordFile+
+			", until it's changed. Read it with: sudo cat data/"+core.FirstPasswordFile, "user", c.adminUser)
 	case password != "":
 		log.Info("first administrator created with the password of AUTHWAY_ADMIN_PASSWORD", "user", c.adminUser)
 	}
@@ -572,7 +613,7 @@ func resetAdmin(command string, args []string) int {
 	_, err = db.UseSecretsKey(nil)
 	if errors.Is(err, store.ErrSecretsKeyMissing) {
 		var key []byte
-		if key, err = secretsKey(os.Getenv("AUTHWAY_SECRETS_KEY")); err == nil {
+		if key, err = secretsKeyFromEnvironment(); err == nil {
 			_, err = db.UseSecretsKey(key)
 		}
 	}

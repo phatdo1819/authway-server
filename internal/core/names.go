@@ -253,27 +253,21 @@ func (s *Service) namePeerLocked(address netip.Addr) (*store.Server, *store.Peer
 	if !ok || !peer4.IsValid() || !server.Enabled {
 		return nil, nil, nil, false
 	}
-	peers, err := s.db.Q().Peers(server.ID)
-	if err != nil {
+	// that peer only: each DNS query of the peer asks, twice
+	peer, err := s.db.Q().PeerByAddress(server.ID, peer4.String())
+	if err != nil || !peer.Enabled {
 		return nil, nil, nil, false
 	}
-	for index := range peers {
-		peer := &peers[index]
-		if !peer.Enabled || peer.Address != peer4.String() {
-			continue
-		}
-		rules := names.Rules(peer.Access)
-		if len(rules) == 0 || peer.Blocked {
+	rules := names.Rules(peer.Access)
+	if len(rules) == 0 || peer.Blocked {
+		return nil, nil, nil, false
+	}
+	if server.Gated() {
+		if session, ok := s.openSessionOfLocked(peer.ID); !ok || session.PausedAt != 0 {
 			return nil, nil, nil, false
 		}
-		if server.Gated() {
-			if session, ok := s.openSessionOfLocked(peer.ID); !ok || session.PausedAt != 0 {
-				return nil, nil, nil, false
-			}
-		}
-		return server, peer, rules, true
 	}
-	return nil, nil, nil, false
+	return server, peer, rules, true
 }
 
 // Resolver gives the DNS servers that the queries of a peer with names go to, by its tunnel address: those of its

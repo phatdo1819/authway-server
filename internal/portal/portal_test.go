@@ -298,3 +298,33 @@ func TestIPv6(t *testing.T) {
 		t.Errorf("redirect over IPv6: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// GET /api/config gives the peer logged in its configuration file without its keys, for the Authway app to take the
+// new settings: never before the login or after the logout, never to a page of another site.
+func TestSettings(t *testing.T) {
+	h := setup(t)
+	if w, data := request(h, "GET", "/api/config", "10.8.0.1:8181", "", ""); w.Code != 401 || data["error"] != "not_authenticated" {
+		t.Fatalf("before the login: %d %v", w.Code, data)
+	}
+	if w, data := request(h, "POST", "/api/login", "10.8.0.1:8181", "application/json", `{"username":"alice","password":"Secret,1234"}`); w.Code != 200 {
+		t.Fatalf("login: %d %v", w.Code, data)
+	}
+	if w, _ := request(h, "GET", "/api/config", "attacker.example.com", "", ""); w.Code != 403 {
+		t.Errorf("DNS rebinding: %d", w.Code)
+	}
+	w, data := request(h, "GET", "/api/config", "10.8.0.1:8181", "", "")
+	config, _ := data["config"].(string)
+	if w.Code != 200 || !strings.Contains(config, "[Interface]") || !strings.Contains(config, "Address = 10.8.0.2/32") ||
+		!strings.Contains(config, "Endpoint = vpn.example.com:") {
+		t.Fatalf("after the login: %d %q", w.Code, config)
+	}
+	if strings.Contains(config, "PrivateKey") || strings.Contains(config, "PresharedKey") {
+		t.Errorf("a key in the settings: %q", config)
+	}
+	if w, _ := request(h, "POST", "/api/logout", "10.8.0.1", "application/json", ""); w.Code != 200 {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	if w, data := request(h, "GET", "/api/config", "10.8.0.1:8181", "", ""); w.Code != 401 {
+		t.Errorf("after the logout: %d %v", w.Code, data)
+	}
+}
