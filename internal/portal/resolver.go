@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/phatdo1819/authway-server/internal/names"
@@ -17,12 +18,52 @@ import (
 // device connects at once.
 
 const (
-	// the queries answered at once: past it, a query is dropped and the device asks again
-	maxResolving = 256
+	// the queries answered at once: past it, a query is dropped and the device asks again. One peer has at most
+	// maxResolvingPerPeer of them: its queries that wait for a DNS server that doesn't answer don't hold the others'
+	maxResolving        = 256
+	maxResolvingPerPeer = 32
+	// the TCP connections open at once, and those of one peer: an idle one holds no query, but a socket
+	maxTCPConnections = 1024
+	maxTCPPerPeer     = 8
 	// a TCP connection: the time for each query, and the queries it can send
 	resolverTCPTimeout = 10 * time.Second
 	maxTCPQueries      = 100
 )
+
+// turns counts what's under way, of all the peers and of each, up to a limit for both
+type turns struct {
+	mu      sync.Mutex
+	total   int
+	limit   int
+	perPeer int
+	byPeer  map[netip.Addr]int
+}
+
+func newTurns(limit, perPeer int) *turns {
+	return &turns{limit: limit, perPeer: perPeer, byPeer: map[netip.Addr]int{}}
+}
+
+// take gives a turn to a peer: false when they're all taken, or the peer has its share
+func (t *turns) take(peer netip.Addr) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.total >= t.limit || t.byPeer[peer] >= t.perPeer {
+		return false
+	}
+	t.total++
+	t.byPeer[peer]++
+	return true
+}
+
+// give ends a turn of take
+func (t *turns) give(peer netip.Addr) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.total--
+	if t.byPeer[peer]--; t.byPeer[peer] <= 0 {
+		delete(t.byPeer, peer)
+	}
+}
 
 // ServeResolver answers on address, over UDP and TCP, until ctx ends.
 func (p *Portal) ServeResolver(ctx context.Context, address string) error {
@@ -45,8 +86,8 @@ func (p *Portal) serveResolver(ctx context.Context, packets net.PacketConn, list
 		packets.Close()
 		listener.Close()
 	}()
-	slots := make(chan struct{}, maxResolving)
-	go p.resolveTCP(ctx, listener, slots)
+	resolving := newTurns(maxResolving, maxResolvingPerPeer)
+	go p.resolveTCP(ctx, listener, resolving)
 	buffer := make([]byte, 65535)
 	for {
 		n, from, err := packets.ReadFrom(buffer)
@@ -61,14 +102,12 @@ func (p *Portal) serveResolver(ctx context.Context, packets net.PacketConn, list
 		if !ok || !p.resolverLimiter.allow(source, time.Now()) {
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
+		if !resolving.take(source) {
 			continue
 		}
 		query := append([]byte(nil), buffer[:n]...)
 		go func() {
-			defer func() { <-slots }()
+			defer resolving.give(source)
 			if reply := p.resolve(ctx, source, query, false); reply != nil {
 				packets.WriteTo(reply, from)
 			}
@@ -76,7 +115,10 @@ func (p *Portal) serveResolver(ctx context.Context, packets net.PacketConn, list
 	}
 }
 
-func (p *Portal) resolveTCP(ctx context.Context, listener net.Listener, slots chan struct{}) {
+// resolveTCP answers the queries of the TCP connections. A query takes a turn only while it's answered: a connection
+// that waits for the next one holds none, so idle connections can't stop the queries of the other peers.
+func (p *Portal) resolveTCP(ctx context.Context, listener net.Listener, resolving *turns) {
+	connections := newTurns(maxTCPConnections, maxTCPPerPeer)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -90,22 +132,21 @@ func (p *Portal) resolveTCP(ctx context.Context, listener net.Listener, slots ch
 			conn.Close()
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
+		if !connections.take(source) {
 			conn.Close()
 			continue
 		}
 		go func() {
-			defer func() { <-slots }()
+			defer connections.give(source)
 			defer conn.Close()
 			for count := 0; count < maxTCPQueries; count++ {
 				conn.SetDeadline(time.Now().Add(resolverTCPTimeout))
 				query, err := names.ReadMessage(conn)
-				if err != nil || !p.resolverLimiter.allow(source, time.Now()) {
+				if err != nil || !p.resolverLimiter.allow(source, time.Now()) || !resolving.take(source) {
 					return
 				}
 				reply := p.resolve(ctx, source, query, true)
+				resolving.give(source)
 				if reply == nil || names.WriteMessage(conn, reply) != nil {
 					return
 				}

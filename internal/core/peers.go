@@ -152,7 +152,7 @@ func (s *Service) UpdatePeer(by Actor, id int64, input PeerInput) (*PeerView, er
 	case !peer.Enabled || peer.UserID != before.UserID:
 		s.forgetLearnedLocked(server, &before)
 	case !slices.Equal(before.Access, peer.Access):
-		closed = s.forgetChangedNamesLocked(peer)
+		closed = s.forgetChangedNamesLocked(server, peer)
 	}
 	if peer.UserID != before.UserID {
 		s.forgetPeerLocked(id)
@@ -415,7 +415,11 @@ func (s *Service) checkPeer(input PeerInput, server *store.Server, peer *store.P
 			c.fail("name", "taken")
 		}
 	}
-	access := checkAccess(input.Access, peer.Access, server, &c)
+	servers, err := s.db.Q().Servers()
+	if err != nil {
+		return err
+	}
+	access := checkAccess(input.Access, peer.Access, server, tunnelsOf(servers), &c)
 	if err := c.err(); err != nil {
 		return err
 	}

@@ -145,7 +145,11 @@ func TestRuleChangesForgetOnlyTheirNames(t *testing.T) {
 	if len(s.learned[peer.ID].until) != 2 {
 		t.Fatalf("read back: %+v", s.learned[peer.ID])
 	}
-	if closed := s.forgetChangedNamesLocked(stored); len(closed) != 2 || s.learned[peer.ID] != nil {
+	server, err := f.db.Q().Server(stored.ServerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed := s.forgetChangedNamesLocked(server, stored); len(closed) != 2 || s.learned[peer.ID] != nil {
 		t.Errorf("without their names: %v %+v", closed, s.learned[peer.ID])
 	}
 }

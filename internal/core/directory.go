@@ -209,9 +209,10 @@ func (s *Service) Directory() *DirectoryView {
 	return s.directoryViewLocked()
 }
 
-// checkDirectory checks settings of the web UI or of a backup; saved is the password of the service account saved,
-// kept when the input has none. Turned on, they need everything to connect.
-func checkDirectory(input DirectorySettings, saved string) (DirectorySettings, error) {
+// checkDirectory checks settings of the web UI or of a backup; saved are the settings saved, whose password of the
+// service account is kept when the input has none, as long as it goes where it was saved for (see sameTarget).
+// Turned on, they need everything to connect.
+func checkDirectory(input DirectorySettings, saved DirectorySettings) (DirectorySettings, error) {
 	var c checks
 	out := DirectorySettings{Enabled: input.Enabled, LinkLocalUsers: input.LinkLocalUsers, Servers: []string{}}
 	out.Security = input.Security
@@ -255,8 +256,14 @@ func checkDirectory(input DirectorySettings, saved string) (DirectorySettings, e
 	}
 	out.BindUser = text("bind_user", input.BindUser)
 	out.BindPassword = input.BindPassword
-	if out.BindPassword == "" {
-		out.BindPassword = saved
+	if out.BindPassword == "" && saved.BindPassword != "" {
+		// the web UI never shows the password: kept for other domain controllers or other certificates, a test or a
+		// sync would send it to a server that whoever has the session chose
+		if sameTarget(out, saved) {
+			out.BindPassword = saved.BindPassword
+		} else {
+			c.fail("bind_password", "retype")
+		}
 	}
 	if len(out.BindPassword) > MaxPassword {
 		c.fail("bind_password", "too_long")
@@ -289,6 +296,20 @@ func checkDirectory(input DirectorySettings, saved string) (DirectorySettings, e
 	return out, c.err()
 }
 
+// sameTarget tells whether settings connect only where the saved ones do: to some of their domain controllers, the
+// same way, trusting the same CA certificates. Only then is the saved password kept without being typed again.
+func sameTarget(settings, saved DirectorySettings) bool {
+	if settings.Security != saved.Security || settings.CACertificates != saved.CACertificates {
+		return false
+	}
+	for _, server := range settings.Servers {
+		if !containsText(saved.Servers, server) {
+			return false
+		}
+	}
+	return true
+}
+
 // requireDirectory fails the fields that a connection needs and that are empty
 func requireDirectory(d DirectorySettings, c *checks) {
 	for field, empty := range map[string]bool{
@@ -311,7 +332,7 @@ func (s *Service) SetDirectory(by Actor, input DirectorySettings) (*DirectoryVie
 		return nil, notFound(err)
 	}
 	before := s.directorySettingsLocked()
-	settings, err := checkDirectory(input, before.BindPassword)
+	settings, err := checkDirectory(input, before)
 	if err != nil {
 		return nil, err
 	}
@@ -358,13 +379,13 @@ func directoryChanges(before, after DirectorySettings) changes {
 }
 
 // TestDirectory connects with settings of the web UI, saved or not, and reads the members of the group: nothing
-// changes. An empty password is the one saved.
+// changes. An empty password is the one saved, for the domain controllers it was saved for.
 func (s *Service) TestDirectory(input DirectorySettings) (*DirectoryTest, error) {
 	if s.opts.Directory == nil {
 		return nil, ErrNotFound
 	}
 	s.mu.Lock()
-	saved := s.directorySettingsLocked().BindPassword
+	saved := s.directorySettingsLocked()
 	s.mu.Unlock()
 	settings, err := checkDirectory(input, saved)
 	if err == nil {

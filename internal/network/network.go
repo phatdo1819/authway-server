@@ -79,6 +79,10 @@ type Peer struct {
 	// without ports, AccessPorts those with ports
 	Access      []netip.Prefix
 	AccessPorts []PortAccess
+	// the rules of the access rules that are addresses of other peers, inside the VPN networks, with their ports: the
+	// only peers that a peer with Access starts connections to, where its server lets its peers reach others
+	// (ClientToClient, Reaches). None, it starts none
+	ToPeers []PortAccess
 	// names in the access rules: its DNS queries go to Authway Server, and it also reaches Learned, the addresses
 	// those names had in the answers, inside Networks of its server, and the stand-in addresses of their internet
 	// addresses. Only with Access. The names of rules with ports learn in LearnedPorts, by the text of their ports

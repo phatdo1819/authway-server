@@ -37,9 +37,11 @@ Then it:
 2. installs Docker Engine with its Compose and Buildx plugins when they're missing, with the official packages of
    Docker, and starts it;
 3. copies the source to `/opt/authway-server`;
-4. writes the settings in `/opt/authway-server/.env`: the two addresses and the time zone of the host, and once the
-   key that encrypts the secrets in the database, `AUTHWAY_SECRETS_KEY` (keep a copy of it away from the host:
-   [The secrets in the database](good-to-know.md#data-backups-and-history));
+4. writes the settings in `/opt/authway-server/.env`: the two addresses and the time zone of the host. Once, it makes
+   the key that encrypts the secrets in the database, in `/opt/authway-server/secrets-key`, which only root reads and
+   the container gets as a Docker secret (keep a copy of it away from the host:
+   [The secrets in the database](good-to-know.md#data-backups-and-history)). An install that has the key in `.env`,
+   `AUTHWAY_SECRETS_KEY`, keeps it there;
 5. builds the image;
 6. starts Authway Server, waits until it's healthy, and prints the first administrator, its password, the address of
    the web UI with the fingerprint of its certificate, and what to do next.

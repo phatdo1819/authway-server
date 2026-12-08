@@ -47,7 +47,10 @@ The same goes for compose.macvlan.yaml.
 - **The helper** (the container `authway-host-routes`) changes only its own routes, `ip route show proto 77`, and,
   for a server whose networks start connections to its peers, its own rules in the chain `DOCKER-USER` of Docker,
   comment `authway-server`: Docker blocks the connections started from outside otherwise. It refuses a tunnel network
-  that overlaps a network of the host or that the host already has a route to, and the server shows why. It routes
+  that overlaps a network of the host or another of its routes (not the default one), and the server shows why: a
+  route of the container's tunnel inside the host's route to `10.0.0.0/8` through a router would take part of the
+  host's traffic there. If your VPN network is carved out of such a network on purpose, add
+  `AUTHWAY_ROUTE_ALLOW=10.8.0.0/24` (that VPN network) to the `.env` of the Docker host. It routes
   only private IPv4 and unique local IPv6 (`fc00::/7`, what the server suggests) tunnel networks: a public one, a
   global IPv6 prefix of your provider say, needs `AUTHWAY_ROUTE_PUBLIC=2001:db8:1::/48` in the `.env` of the Docker
   host, networks separated by commas. The container can't change it, so it can't send other destinations of the

@@ -3,5 +3,9 @@
 /web/node_modules/
 /internal/admin/ui/dist/
 *.exe
-# the settings of this host for compose.yaml
+# the settings of this host for compose.yaml, and the key of the secrets in the database (compose.secrets.yaml)
 /.env
+/secrets-key
+/secrets-key.new
+CODE_REVIEW_0.5.0.md
+CODE_REVIEW.md

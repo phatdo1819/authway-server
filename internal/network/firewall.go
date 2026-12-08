@@ -138,7 +138,17 @@ func namePorts(server Server) []Ports {
 		}
 	}
 	slices.SortFunc(list, func(a, b Ports) int { return strings.Compare(a.String(), b.String()) })
-	return list
+	// two texts whose sets would have the same name: the second is left out, its names reach nothing. Out of reach
+	// with 64 bits of a hash, but a set declared twice would fail the whole ruleset, and with it every tunnel
+	named := map[string]bool{}
+	kept := list[:0]
+	for _, ports := range list {
+		if name := LearnedPortsSet(server.Interface, false, ports.String()); !named[name] {
+			named[name] = true
+			kept = append(kept, ports)
+		}
+	}
+	return kept
 }
 
 // LearnedCommand returns the nftables command that adds or removes a learned address of a peer
@@ -365,6 +375,9 @@ func Ruleset(state State) string {
 	// through the server
 	line(1, "chain forward {")
 	line(2, "type filter hook forward priority filter; policy drop;")
+	// what the connection tracking can't place, TCP flags that make no sense or an ICMP error of no connection, has no
+	// direction: it would pass the rules that look at it, such as the jump to the rules of a peer to other peers
+	line(2, "ct state invalid drop")
 	for _, server := range state.Servers {
 		if server.Gated {
 			// both versions, even without an IPv6 network: a peer not logged in sends nothing through
@@ -447,9 +460,23 @@ func Ruleset(state State) string {
 		}
 	}
 	for _, server := range state.Servers {
+		// the peers with access rules of a server whose peers reach others: their connections to other peers go
+		// through the rules of each first (see peerRules)
+		reachesPeers := server.ClientToClient
+		for _, target := range server.Reaches {
+			reachesPeers = reachesPeers || target != server.Interface && present[target]
+		}
+		limitedPeers := reachesPeers && limitedAny(server)
 		line(1, "chain %s_forward {", server.Interface)
 		if !server.IPv6() {
 			line(2, "meta nfproto ipv6 drop")
+		}
+		if limitedPeers {
+			for _, family := range families(server) {
+				if peers := limitedAddresses(server, family); peers != "" {
+					line(2, `oifname "wg*" ct direction original %s saddr { %s } jump %s_peers`, family.name, peers, server.Interface)
+				}
+			}
 		}
 		if server.ClientToClient {
 			line(2, "oifname %q accept", server.Interface)
@@ -482,6 +509,9 @@ func Ruleset(state State) string {
 		}
 		line(2, "drop")
 		line(1, "}")
+		if limitedPeers {
+			peerRules(server, line)
+		}
 	}
 
 	// what leaves the tunnels goes out with the address of the container, not the ones of the peers: nothing outside
@@ -610,6 +640,61 @@ func limitedRules(server Server, line func(int, string, ...any)) {
 		}
 		line(2, "%s saddr { %s } %s daddr { %s } drop", family.name, peers, family.name, prefixes(private, family.ipv6))
 	}
+}
+
+// limitedAny tells whether a server has peers with access rules
+func limitedAny(server Server) bool {
+	for _, peer := range server.Peers {
+		if peer.Limited() {
+			return true
+		}
+	}
+	return false
+}
+
+// limitedAddresses are the addresses of a version of the peers with access rules of a server, as an nftables set
+func limitedAddresses(server Server, family ipFamily) string {
+	var list []netip.Addr
+	for _, peer := range server.Peers {
+		if address := family.address(peer); peer.Limited() && address.IsValid() {
+			list = append(list, address)
+		}
+	}
+	return addresses(list, family.ipv6)
+}
+
+// peerRules is the chain <wg>_peers: the connections that a peer with access rules starts to other peers, where its
+// server lets its peers reach others. Those its rules allow go back to the chain of the server (return), where the
+// traffic between peers decides as for any peer; the others are dropped. The answers to the connections that other
+// peers start to it don't come here.
+func peerRules(server Server, line func(int, string, ...any)) {
+	line(1, "chain %s_peers {", server.Interface)
+	for _, family := range families(server) {
+		for _, peer := range server.Peers {
+			address := family.address(peer)
+			if !peer.Limited() || !address.IsValid() {
+				continue
+			}
+			var all []netip.Prefix
+			for _, rule := range peer.ToPeers {
+				if !rule.Prefix.IsValid() || rule.Prefix.Addr().Is6() != family.ipv6 || rule.Prefix.Addr().Is4In6() {
+					continue
+				}
+				if rule.Ports.All() {
+					all = append(all, rule.Prefix.Masked())
+					continue
+				}
+				for _, match := range rule.Ports.matches(family.ipv6) {
+					line(2, "%s saddr %s %s daddr %s %s return", family.name, address, family.name, rule.Prefix.Masked(), match)
+				}
+			}
+			if list := prefixes(all, family.ipv6); list != "" {
+				line(2, "%s saddr %s %s daddr { %s } return", family.name, address, family.name, list)
+			}
+		}
+	}
+	line(2, "drop")
+	line(1, "}")
 }
 
 // portRules are the access rules with ports of a peer, of a version

@@ -632,7 +632,7 @@ func TestSecretsChecks(t *testing.T) {
 	plain := base
 	plain.Secrets = &SecretsState{}
 	if check := checkOf(t, m.Snapshot(plain).Checks, "secrets"); check.Status != CheckWarning ||
-		!strings.Contains(check.Detail, "Set AUTHWAY_SECRETS_KEY in .env") {
+		!strings.Contains(check.Detail, "Run install.sh again, which makes a key") {
 		t.Errorf("not encrypted: %+v", check)
 	}
 	encrypted := base
@@ -727,5 +727,33 @@ func TestFlowChecks(t *testing.T) {
 	starting.Flows = &FlowsState{Mode: "internal", Days: 90, Bytes: true, MaxRows: 1000000}
 	if check := checkOf(t, m.Snapshot(starting).Checks, "flows"); check.Status != CheckUnknown {
 		t.Errorf("starting: %+v", check)
+	}
+}
+
+// The names in the access rules: a warning while any name can open the networks, then which names can.
+func TestInternalDomainsChecks(t *testing.T) {
+	m, _, c := newFake()
+	m.Sample()
+	base := State{StatsAt: c.now}
+	for _, check := range m.Snapshot(base).Checks {
+		if check.ID == "internal_domains" {
+			t.Fatalf("without peers with names: %+v", check)
+		}
+	}
+	open := base
+	open.Names = &NamesState{Peers: 1}
+	if check := checkOf(t, m.Snapshot(open).Checks, "internal_domains"); check.Status != CheckWarning ||
+		!strings.HasPrefix(check.Detail, "1 peer has names in their access rules, and no internal domains are set. ") {
+		t.Errorf("no internal domains: %+v", check)
+	}
+	open.Names.Peers = 3
+	if check := checkOf(t, m.Snapshot(open).Checks, "internal_domains"); !strings.HasPrefix(check.Detail, "3 peers have names") {
+		t.Errorf("3 peers: %+v", check)
+	}
+	set := base
+	set.Names = &NamesState{Peers: 3, InternalDomains: []string{"corp.lan", "corp.example.com"}}
+	if check := checkOf(t, m.Snapshot(set).Checks, "internal_domains"); check.Status != CheckOK ||
+		check.Detail != "Names under corp.lan, corp.example.com. Other names in access rules only reach the internet." {
+		t.Errorf("internal domains: %+v", check)
 	}
 }

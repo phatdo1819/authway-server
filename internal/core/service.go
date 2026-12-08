@@ -234,6 +234,8 @@ type Service struct {
 	standIns     map[netip.Addr]*standIn
 	standInOf    map[netip.Addr]netip.Addr
 	standInsFull bool
+	// the new stand-in addresses that the names of each peer made lately, by peer: see MaxNewStandIns
+	standInShares map[int64]*standInShare
 	// the learned and stand-in addresses saved for a restart: changed since, when they were last written, and what
 	// was (see namessaved.go)
 	namesChanged bool
@@ -296,6 +298,7 @@ func New(db *store.Store, net network.Network, opts Options) (*Service, error) {
 		learned:        map[int64]*learnedPeer{},
 		standIns:       map[netip.Addr]*standIn{},
 		standInOf:      map[netip.Addr]netip.Addr{},
+		standInShares:  map[int64]*standInShare{},
 		lookups:        map[lookupKey]*lookup{},
 		lookupWake:     make(chan struct{}, 1),
 		flows:          newFlowRecorder(),
@@ -413,6 +416,8 @@ func (s *Service) stateLocked() (network.State, error) {
 		}
 	}
 	s.keepalives = keepalives
+	// the access rules to other peers: their addresses, inside the VPN networks
+	tunnels := tunnelsOf(servers)
 	for _, server := range servers {
 		if !server.Enabled {
 			continue
@@ -491,7 +496,8 @@ func (s *Service) stateLocked() (network.State, error) {
 			entry.Peers = append(entry.Peers, network.Peer{
 				PublicKey: public, PresharedKey: preshared, Address: address, Address6: other, RouteAll: peer.RouteAll,
 				Access: peerAccess(&peer, entry.Networks), AccessPorts: peerPortAccess(&peer, entry.Networks),
-				Names: named, Learned: learned, NamePorts: namePorts, LearnedPorts: learnedPorts,
+				ToPeers: peerToPeers(&peer, tunnels),
+				Names:   named, Learned: learned, NamePorts: namePorts, LearnedPorts: learnedPorts,
 			})
 		}
 		for _, session := range sessions {

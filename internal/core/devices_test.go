@@ -425,6 +425,45 @@ func TestDeviceKey(t *testing.T) {
 	}
 }
 
+// The key of a device is taken with WireGuard of now, as the status reads it: a session whose peer came from another
+// public IP since the last check is paused at once and gives no key; the event has the IP of now.
+func TestDeviceKeyReadsWireGuardNow(t *testing.T) {
+	f := setup(t)
+	server := f.serverWith(store.AuthPassword, func(input *ServerInput) { input.DeviceBinding = true })
+	peer := f.peer(server, f.user("alice"))
+	address := netip.MustParseAddr(peer.Address)
+	laptop := newDevice(t)
+	private, _ := wgtypes.GeneratePrivateKey()
+	newKey := private.PublicKey().String()
+	if a := f.deviceLogin(server, peer, laptop, "203.0.113.5", ""); a.Status != 200 {
+		t.Fatalf("enrollment: %+v", a)
+	}
+	give := func() Answer {
+		challenge := f.challenge(peer)
+		return f.s.DeviceKey(address, "10.8.0.1", DeviceKeyRequest{Challenge: challenge, WireGuardKey: newKey,
+			Signature: laptop.sign(keyMessage(challenge, server.PublicKey, peer.PublicKey, peer.Address, newKey))})
+	}
+	// another public IP after the challenge, before any check: paused, no key
+	challenge := f.challenge(peer)
+	f.handshake(peer, "198.51.100.9")
+	a := f.s.DeviceKey(address, "10.8.0.1", DeviceKeyRequest{Challenge: challenge, WireGuardKey: newKey,
+		Signature: laptop.sign(keyMessage(challenge, server.PublicKey, peer.PublicKey, peer.Address, newKey))})
+	if a.Status != 401 || a.Body["error"] != "not_authenticated" {
+		t.Fatalf("from another IP: %+v", a)
+	}
+	if session := f.session(peer.ID); session == nil || session.PausedAt == 0 {
+		t.Fatalf("the session: %+v", session)
+	}
+	// back at its IP, it resumes; the IP of the event is the one of now
+	f.handshake(peer, "203.0.113.5")
+	if a := give(); a.Status != 200 {
+		t.Fatalf("back: %+v", a)
+	}
+	if event := f.vpnEvents(5)[0]; event.Kind != "device_key" || event.Source != "203.0.113.5" {
+		t.Errorf("event: %+v", event)
+	}
+}
+
 func TestEnrollmentWindow(t *testing.T) {
 	f := setup(t)
 	adminID := f.admin()

@@ -268,6 +268,55 @@ func TestPublicTunnels(t *testing.T) {
 	}
 }
 
+// A tunnel that overlaps a route of the host to a network behind a router would take a part of the host's traffic
+// there, the more specific route winning: refused, unless the Docker host allows it. The default route doesn't count.
+func TestOverlappingHostRoutes(t *testing.T) {
+	host := newFakeHost()
+	gateway := netip.MustParseAddr("192.168.100.1")
+	host.foreign = []Entry{
+		{Dst: netip.MustParsePrefix("0.0.0.0/0"), Gateway: gateway, Dev: "enp2s0"},
+		{Dst: netip.MustParsePrefix("10.30.0.0/16"), Gateway: gateway, Dev: "enp2s0"},
+		{Dst: netip.MustParsePrefix("10.40.7.0/25"), Gateway: gateway, Dev: "enp2s0"},
+	}
+	h := newHelper(t, host)
+	cases := []struct {
+		tunnel  string
+		problem string
+	}{
+		// inside the host's route
+		{"10.30.5.0/24", "overlaps the Docker host's route to 10.30.0.0/16, through 192.168.100.1"},
+		// over it
+		{"10.40.0.0/16", "overlaps the Docker host's route to 10.40.7.0/25, through 192.168.100.1"},
+		// only the default route
+		{"10.8.1.0/24", ""},
+	}
+	for _, c := range cases {
+		state := want(t, h, Wanted{Addresses: []string{"172.18.0.2"}, Routes: []Want{{Tunnel: c.tunnel, Via: "172.18.0.2",
+			Network: "192.168.100.0/24"}}}).Routes[0]
+		if c.problem == "" && (!state.Routed || state.Error != "") || c.problem != "" && (state.Routed || !strings.Contains(state.Error, c.problem) ||
+			!strings.Contains(state.Error, "AUTHWAY_ROUTE_ALLOW")) {
+			t.Errorf("%s: %+v", c.tunnel, state)
+		}
+	}
+	host.takeCalls()
+	// allowed by the Docker host: routed. An exact route of the host stays refused
+	h.Allow = []netip.Prefix{netip.MustParsePrefix("10.30.0.0/16")}
+	state := want(t, h, Wanted{Addresses: []string{"172.18.0.2"}, Routes: []Want{{Tunnel: "10.30.5.0/24", Via: "172.18.0.2",
+		Network: "192.168.100.0/24"}}}).Routes[0]
+	if !state.Routed || state.Error != "" {
+		t.Errorf("allowed: %+v", state)
+	}
+	if calls := host.takeCalls(); !strings.Contains(calls, "add 10.30.5.0/24 via 172.18.0.2 dev br-1") {
+		t.Errorf("calls: %s", calls)
+	}
+	host.foreign = append(host.foreign, Entry{Dst: netip.MustParsePrefix("10.30.6.0/24"), Gateway: gateway, Dev: "enp2s0"})
+	state = want(t, h, Wanted{Addresses: []string{"172.18.0.2"}, Routes: []Want{{Tunnel: "10.30.6.0/24", Via: "172.18.0.2",
+		Network: "192.168.100.0/24"}}}).Routes[0]
+	if state.Routed || !strings.Contains(state.Error, "already has a route to 10.30.6.0/24") {
+		t.Errorf("an exact route, allowed: %+v", state)
+	}
+}
+
 func TestInbound(t *testing.T) {
 	host := newFakeHost()
 	// a rule of another project stays
@@ -453,5 +502,23 @@ func TestParse(t *testing.T) {
 		if interfaceName.MatchString(name) != ok {
 			t.Errorf("interface name %q", name)
 		}
+	}
+}
+
+// An ip or nft command that hangs is killed after commandTimeout: the helper goes on, and says why. The command here
+// is this test again, which hangs when it runs as one.
+func TestCommandTimeout(t *testing.T) {
+	if os.Getenv("AUTHWAY_TEST_HANG") == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
+	saved := commandTimeout
+	commandTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { commandTimeout = saved })
+	t.Setenv("AUTHWAY_TEST_HANG", "1")
+	start := time.Now()
+	_, err := command("", os.Args[0], "-test.run=^TestCommandTimeout$")
+	if took := time.Since(start); err == nil || !strings.Contains(err.Error(), "no answer after 300ms") || took > 10*time.Second {
+		t.Errorf("after %s: %v", took, err)
 	}
 }

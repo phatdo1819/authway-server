@@ -69,7 +69,8 @@ server can add more:
 - **Rules by name**: a rule can also be a name, `files.corp.lan`, or `*.corp.lan` for every name under it. The device
   then uses Authway Server as its DNS server, and each answer opens the addresses it gives. Authway Server also looks
   up exact names itself, so a device that kept an old answer, or that uses DNS over HTTPS, still reaches the ones
-  inside your networks. What the peers learned survives a restart.
+  inside your networks. What the peers learned survives a restart. With **internal domains** in the settings, only
+  names under your own domains can open addresses of your networks: a name whose DNS someone else controls can't.
 - **Sites on the internet by name**: a rule such as `app.example.com` sends that site through the VPN, so it sees the
   server's address, while the rest of the peer's internet stays direct. The Authway app routes the site's real
   addresses, IPv6 included. The other WireGuard apps get a stand-in address from 198.18.0.0/16 instead, which the

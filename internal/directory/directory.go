@@ -151,21 +151,48 @@ func (cfg Config) members(conn *ldap.Conn) (Group, error) {
 		return Group{}, serviceError(err)
 	}
 	filter := "(&(objectCategory=person)(objectClass=user)" + memberOf(cfg.Group) + ")"
-	result, err := conn.SearchWithPaging(cfg.search(filter, 0), pageSize)
+	entries, err := searchPages(conn, cfg.search(filter, 0), MaxMembers)
+	if errors.Is(err, errTooMany) {
+		return Group{}, fmt.Errorf("the group has more than %s members", english.Number(MaxMembers))
+	}
 	if err != nil {
 		return Group{}, fmt.Errorf("can't search the directory: %w", err)
 	}
-	if len(result.Entries) > MaxMembers {
-		return Group{}, fmt.Errorf("the group has more than %s members", english.Number(MaxMembers))
-	}
-	group := Group{Members: make([]User, 0, len(result.Entries))}
-	for _, entry := range result.Entries {
+	group := Group{Members: make([]User, 0, len(entries))}
+	for _, entry := range entries {
 		if user, ok := cfg.userOf(entry); ok {
 			group.Members = append(group.Members, user)
 		}
 	}
 	group.PasswordExpires = cfg.passwordExpires(conn)
 	return group, nil
+}
+
+// errTooMany is a search with more entries than its limit
+var errTooMany = errors.New("too many entries")
+
+// searchPages reads the entries of a search page by page, and stops past limit with errTooMany: a group far too big
+// isn't read whole before it's refused, at every sync. The connection is closed after, which ends the search on the
+// server too.
+func searchPages(conn *ldap.Conn, request *ldap.SearchRequest, limit int) ([]*ldap.Entry, error) {
+	paging := ldap.NewControlPaging(pageSize)
+	request.Controls = append(request.Controls, paging)
+	var entries []*ldap.Entry
+	for {
+		result, err := conn.Search(request)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, result.Entries...)
+		if len(entries) > limit {
+			return nil, errTooMany
+		}
+		next, ok := ldap.FindControl(result.Controls, ldap.ControlTypePaging).(*ldap.ControlPaging)
+		if !ok || len(next.Cookie) == 0 {
+			return entries, nil
+		}
+		paging.SetCookie(next.Cookie)
+	}
 }
 
 func (LDAP) Authenticate(cfg Config, id, password string) (User, error) {
@@ -569,15 +596,14 @@ func ValidDN(text string) bool {
 	return err == nil && len(dn.RDNs) > 0
 }
 
-// CAPool is the system's certification authorities, with the ones of the PEM text; nil, the system's, without text.
+// CAPool is the certification authorities of the PEM text, and only them; nil, the system's, without text.
 func CAPool(text string) (*x509.CertPool, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil {
-		pool = x509.NewCertPool()
-	}
+	// only these: an administrator who pastes the CA of the domain controllers expects no other one, a public CA
+	// neither, to be trusted for them
+	pool := x509.NewCertPool()
 	rest := []byte(text)
 	count := 0
 	for {

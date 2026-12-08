@@ -3,11 +3,13 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/phatdo1819/authway-server/internal/english"
+	"github.com/phatdo1819/authway-server/internal/names"
 	"github.com/phatdo1819/authway-server/internal/store"
 )
 
@@ -26,6 +28,9 @@ type Settings struct {
 	// the flow logs: off, internal or all (see flowlog.go), and the days they're kept
 	FlowLogs string `json:"flow_logs"`
 	FlowDays int    `json:"flow_days"`
+	// the domains of the own DNS: only names under them open addresses inside the networks of a server. None: every
+	// name does (see internalName)
+	InternalDomains []string `json:"internal_domains"`
 }
 
 // SettingsInput changes the settings: a missing field keeps its value.
@@ -39,6 +44,54 @@ type SettingsInput struct {
 	AdminRememberDays *int    `json:"admin_remember_days"`
 	FlowLogs          *string `json:"flow_logs"`
 	FlowDays          *int    `json:"flow_days"`
+	// an empty list: every name opens the networks again
+	InternalDomains *[]string `json:"internal_domains"`
+}
+
+// MaxInternalDomains is the most internal domains of the settings
+const MaxInternalDomains = 32
+
+// metaInternalDomains is the meta key of the internal domains: a JSON list, "" for none
+const metaInternalDomains = "internal_domains"
+
+// checkInternalDomains reads the internal domains as an administrator writes them: corp.lan, *.corp.lan or .corp.lan
+// are the same, in any case, with a final dot or not; empty rows are left out, and the same domain is kept once.
+// false when one isn't a domain name.
+func checkInternalDomains(list []string) ([]string, bool) {
+	domains := []string{}
+	for _, text := range list {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		text = strings.TrimPrefix(strings.TrimPrefix(text, "*"), ".")
+		rule, ok := names.Parse("*." + text)
+		if !ok || !rule.Wildcard {
+			return nil, false
+		}
+		if !slices.Contains(domains, rule.Name) {
+			domains = append(domains, rule.Name)
+		}
+	}
+	return domains, true
+}
+
+// internalDomainsLocked are the internal domains of the settings, an empty list for none
+func (s *Service) internalDomainsLocked() []string {
+	value, err := s.db.Q().Meta(metaInternalDomains)
+	domains := []string{}
+	if err != nil || value == "" {
+		return domains
+	}
+	var saved []string
+	if json.Unmarshal([]byte(value), &saved) != nil {
+		return domains
+	}
+	domains, _ = checkInternalDomains(saved)
+	if domains == nil {
+		domains = []string{}
+	}
+	return domains
 }
 
 // metaNumber is a number of the settings, or its default when it's missing or out of its range
@@ -85,7 +138,7 @@ func (s *Service) settingsLocked() (Settings, error) {
 	}
 	return Settings{PublicHost: host, PasswordPolicy: s.policyLocked(), RequireAdminMFA: s.requireAdminMFALocked(),
 		EnrollHours: s.enrollHoursLocked(), HistoryDays: s.historyDaysLocked(), AdminRememberDays: s.adminRememberDaysLocked(),
-		FlowLogs: s.flowModeLocked(), FlowDays: s.flowDaysLocked()}, nil
+		FlowLogs: s.flowModeLocked(), FlowDays: s.flowDaysLocked(), InternalDomains: s.internalDomainsLocked()}, nil
 }
 
 func (s *Service) Settings() (Settings, error) {
@@ -122,6 +175,15 @@ func (s *Service) SetSettings(by Actor, input SettingsInput) (Settings, error) {
 	}
 	if input.FlowDays != nil && (*input.FlowDays < 1 || *input.FlowDays > MaxFlowDays) {
 		c.fail("flow_days", "invalid")
+	}
+	var domains []string
+	if input.InternalDomains != nil {
+		var ok bool
+		if domains, ok = checkInternalDomains(*input.InternalDomains); !ok {
+			c.fail("internal_domains", "invalid")
+		} else if len(domains) > MaxInternalDomains {
+			c.fail("internal_domains", "too_many")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,6 +248,17 @@ func (s *Service) SetSettings(by Actor, input SettingsInput) (Settings, error) {
 		values["flow_days"] = strconv.Itoa(*input.FlowDays)
 		changes = append(changes, fmt.Sprintf("flow logs kept %d days, was %d", *input.FlowDays, before.FlowDays))
 	}
+	domainsChanged := input.InternalDomains != nil && !slices.Equal(domains, before.InternalDomains)
+	if domainsChanged {
+		values[metaInternalDomains] = ""
+		if len(domains) > 0 {
+			data, _ := json.Marshal(domains)
+			values[metaInternalDomains] = string(data)
+			changes = append(changes, "internal domains: "+strings.Join(domains, ", "))
+		} else {
+			changes = append(changes, "no internal domains")
+		}
+	}
 	if len(values) > 0 {
 		err := s.db.Tx(func(tx *store.Tx) error {
 			for key, value := range values {
@@ -206,6 +279,10 @@ func (s *Service) SetSettings(by Actor, input SettingsInput) (Settings, error) {
 	}
 	if _, changed := values["flow_logs"]; changed {
 		s.configureFlowsLocked()
+	}
+	if domainsChanged {
+		// what names outside them opened inside the networks closes now
+		s.forgetExternalNamesLocked()
 	}
 	if len(changes) > 0 {
 		s.log.Info("settings changed", "by", actor.Username, "changes", strings.Join(changes, ", "))

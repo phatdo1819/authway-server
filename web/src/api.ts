@@ -508,6 +508,8 @@ export interface Settings {
   // the flow logs, and the days they're kept
   flow_logs: FlowMode
   flow_days: number
+  // the domains of the own DNS: only names under them open addresses inside the networks of a server; none, every name
+  internal_domains: string[]
 }
 
 // admin: everything; operator: the users, the peers and the sessions; viewer: sees, changes nothing

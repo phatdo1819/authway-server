@@ -239,6 +239,65 @@ func TestStandInsRunOut(t *testing.T) {
 	}
 }
 
+// A peer can't take the stand-in addresses of the others: none is made for an address the peer couldn't learn, past
+// MaxLearned, and its names make MaxNewStandIns new ones in StandInGrace at most. Past those, its device gets the
+// internet addresses as they are; the addresses that have their stand-in already keep it.
+func TestStandInsShareOfAPeer(t *testing.T) {
+	f := setup(t)
+	f.s.opts.StandIns = netip.MustParsePrefix(DefaultStandIns)
+	office := f.server(store.AuthKey)
+	input := inputOf(office)
+	input.Networks = []string{"192.168.1.0/24"}
+	input.DNS = []string{"192.168.1.1"}
+	if _, err := f.s.UpdateServer(testActor, office.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := f.s.CreatePeer(testActor, office.ID, PeerInput{Name: "kiosk", Enabled: true, Access: access("*.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := 0
+	// an answer of new internet addresses, and of those given: how many stand-in addresses it has
+	ask := func(count int, known ...string) int {
+		t.Helper()
+		list := append([]string{}, known...)
+		for range count {
+			next++
+			list = append(list, fmt.Sprintf("A 11.%d.%d.%d 60", next>>16, next>>8&255, next&255))
+		}
+		standIns := 0
+		for _, record := range replyRecords(t, f.s.learn(netip.MustParseAddr(peer.Address), answer(t, "big.example.com.", list...))) {
+			if strings.HasPrefix(record, "A 198.18.") {
+				standIns++
+			}
+		}
+		return standIns
+	}
+	// what it learned expires: TTL and LearnedMargin
+	expire := func() {
+		f.clock.advance(time.Minute + LearnedMargin + time.Second)
+		f.s.Tick()
+	}
+	if got := ask(MaxLearned + 76); got != MaxLearned || len(f.s.standIns) != MaxLearned {
+		t.Fatalf("one answer past MaxLearned: %d in the answer, %d made", got, len(f.s.standIns))
+	}
+	expire()
+	if got := ask(MaxLearned + 76); got != MaxNewStandIns-MaxLearned || len(f.s.standIns) != MaxNewStandIns {
+		t.Fatalf("the rest of the share: %d in the answer, %d made", got, len(f.s.standIns))
+	}
+	expire()
+	// past the share: as they are, but an address that has one keeps it
+	if got := ask(10, "A 11.0.0.1 60"); got != 1 || len(f.s.standIns) != MaxNewStandIns {
+		t.Fatalf("past the share: %d in the answer, %d made", got, len(f.s.standIns))
+	}
+	// a day after its first one, its share starts again
+	f.clock.advance(StandInGrace)
+	f.s.Tick()
+	if got := ask(10); got != 10 {
+		t.Errorf("the next day: %d in the answer", got)
+	}
+}
+
 // The Authway app routes the internet addresses of the names itself: they stay as they are in its answers, open for
 // the peer, and listed for the app with the time they stay open; no stand-in address. Without IPv6 in the tunnel, the
 // IPv6 ones go.

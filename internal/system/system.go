@@ -463,6 +463,16 @@ type State struct {
 	Flows *FlowsState
 	// the encryption of the secrets in the database, nil for no check
 	Secrets *SecretsState
+	// the names in the access rules, nil when no enabled peer of a server with networks has any
+	Names *NamesState
+}
+
+// NamesState is what the names in the access rules may open.
+type NamesState struct {
+	// the enabled peers with names, on enabled servers with networks
+	Peers int
+	// the internal domains of the settings: none, every name may open the networks
+	InternalDomains []string
 }
 
 // SecretsState is the encryption of the secrets in the database.

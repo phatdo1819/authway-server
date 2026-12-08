@@ -5,3 +5,5 @@ web/node_modules
 internal/admin/ui/dist
 *.exe
 .env
+secrets-key
+secrets-key.new

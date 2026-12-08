@@ -296,3 +296,166 @@ func TestAdminLoginFailedEvent(t *testing.T) {
 		}
 	}
 }
+
+// holdHashes holds the turn of the hashes of the web UI: a request that comes to one says so on waiting, then waits
+// until the end of the test, or release.
+func holdHashes(t *testing.T) (waiting <-chan struct{}, release func()) {
+	t.Helper()
+	arrived := make(chan struct{}, 16)
+	gate := make(chan struct{})
+	saved := shared
+	shared = func(done <-chan struct{}, fn func()) bool {
+		arrived <- struct{}{}
+		<-gate
+		return saved(done, fn)
+	}
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(func() {
+		release()
+		shared = saved
+	})
+	return arrived, release
+}
+
+// A request that checks a password or hashes one out of the lock checks again, once it has the lock, what it relied
+// on: a backup restored meanwhile gives its id to another administrator or user, and the password checked, the role
+// or the account can change.
+func TestChecksAfterTheHash(t *testing.T) {
+	// while the request waits for its hash, change runs; then the request ends with its error
+	during := func(t *testing.T, request func() error, change func()) error {
+		t.Helper()
+		waiting, release := holdHashes(t)
+		done := make(chan error, 1)
+		go func() { done <- request() }()
+		<-waiting
+		change()
+		release()
+		return <-done
+	}
+	restored := func(f *fixture) func() {
+		return func() {
+			f.s.mu.Lock()
+			f.s.generation++
+			f.s.mu.Unlock()
+		}
+	}
+	t.Run("own password changed meanwhile", func(t *testing.T) {
+		f := setup(t)
+		id := f.admin()
+		other, err := secret.HashPassword("Another password 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = during(t, func() error {
+			return f.s.ChangeAdminPassword(Actor{ID: id}, "Admin password 1", "New password 456")
+		}, func() {
+			f.s.mu.Lock()
+			defer f.s.mu.Unlock()
+			if err := f.db.Q().SetAdminPassword(id, other, false, f.clock.now.Unix()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if fields(t, err)["current"] != "wrong" {
+			t.Errorf("the password checked was replaced: %v", err)
+		}
+		if _, ok := f.s.AdminLogin("admin", "Another password 1"); !ok {
+			t.Error("the password set meanwhile was replaced")
+		}
+	})
+	t.Run("a backup restored meanwhile", func(t *testing.T) {
+		f := setup(t)
+		id := f.admin()
+		bob, err := f.s.CreateAdmin(Actor{ID: id}, AdminInput{Username: "bob", Role: store.RoleOperator, Password: "Blue river 1234"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = during(t, func() error { return f.s.ResetAdminPassword(Actor{ID: id}, bob.ID, "Green field 5678") }, restored(f))
+		if !errors.Is(err, ErrStale) {
+			t.Errorf("reset of a password: %v", err)
+		}
+		user := f.user("alice")
+		err = during(t, func() error {
+			_, err := f.s.UpdateUser(Actor{ID: id}, user.ID, UserInput{Username: "alice", Password: "Green field 5678"})
+			return err
+		}, restored(f))
+		if !errors.Is(err, ErrStale) {
+			t.Errorf("a user's password: %v", err)
+		}
+		err = during(t, func() error {
+			_, err := f.s.CreateUser(Actor{ID: id}, UserInput{Username: "dave", Password: "Green field 5678"})
+			return err
+		}, restored(f))
+		if !errors.Is(err, ErrStale) {
+			t.Errorf("a new user: %v", err)
+		}
+		// an import hashes for minutes with many rows
+		err = during(t, func() error {
+			_, err := f.s.Import(Actor{ID: id}, ImportInput{CSV: "username,password\nerin,Green field 5678\n"})
+			return err
+		}, restored(f))
+		if !errors.Is(err, ErrStale) {
+			t.Errorf("an import: %v", err)
+		}
+		f.s.mu.Lock()
+		_, daveErr := f.db.Q().UserByName("dave")
+		_, erinErr := f.db.Q().UserByName("erin")
+		f.s.mu.Unlock()
+		if daveErr == nil || erinErr == nil {
+			t.Errorf("users added after the restore: %v %v", daveErr, erinErr)
+		}
+	})
+	t.Run("an import by an administrator disabled meanwhile", func(t *testing.T) {
+		f := setup(t)
+		id := f.admin()
+		bob, err := f.s.CreateAdmin(Actor{ID: id}, AdminInput{Username: "bob", Role: store.RoleAdmin, Password: "Blue river 1234"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = during(t, func() error {
+			_, err := f.s.Import(Actor{ID: bob.ID}, ImportInput{CSV: "username,password\nerin,Green field 5678\n"})
+			return err
+		}, func() {
+			if _, err := f.s.UpdateAdmin(Actor{ID: id}, bob.ID, AdminInput{Username: "bob", Role: store.RoleAdmin, Disabled: true}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("an import by a disabled administrator: %v", err)
+		}
+	})
+	t.Run("role changed meanwhile", func(t *testing.T) {
+		f := setup(t)
+		id := f.admin()
+		bob, err := f.s.CreateAdmin(Actor{ID: id}, AdminInput{Username: "bob", Role: store.RoleAdmin, Password: "Blue river 1234"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.s.mu.Lock()
+		if err := f.db.Q().SetAdminPassword(bob.ID, mustHash(t, "Blue river 1234"), false, f.clock.now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		f.s.mu.Unlock()
+		err = during(t, func() error {
+			_, _, err := f.s.Backup(Actor{ID: bob.ID}, "Blue river 1234", testPassphrase)
+			return err
+		}, func() {
+			if _, err := f.s.UpdateAdmin(Actor{ID: id}, bob.ID, AdminInput{Username: "bob", Role: store.RoleViewer}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Code != "not_allowed" {
+			t.Errorf("a backup by an administrator made a viewer meanwhile: %v", err)
+		}
+	})
+}
+
+func mustHash(t *testing.T, password string) string {
+	t.Helper()
+	hash, err := secret.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}

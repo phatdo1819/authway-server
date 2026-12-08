@@ -72,6 +72,10 @@ type Helper struct {
 	// Public are the public tunnel networks the helper routes too, IPv4 or global IPv6: set by the Docker host, out of
 	// reach of the container. Without them, only the private IPv4 and the unique local IPv6 tunnels
 	Public []netip.Prefix
+	// Allow are the tunnel networks the helper routes even inside, or over, a route of the Docker host to a network it
+	// reaches through a router: a VPN network carved out of a wider network of the company, say. Set by the Docker
+	// host too: without it, a container taken over could take a part of the host's traffic to such a network
+	Allow []netip.Prefix
 }
 
 func NewHelper(dir string, host Host, log *slog.Logger) *Helper {
@@ -221,8 +225,8 @@ func (h *Helper) findBridge(via netip.Addr) viaInfo {
 	return viaInfo{bridge: hop.Dev}
 }
 
-// conflict says why the route would break the host: a tunnel over a network of the host, or a route to it that
-// isn't of the helper.
+// conflict says why the route would break the host: a tunnel over a network of the host, a route to it that isn't of
+// the helper, or one that overlaps another route of the host (not the default one) unless Allow lists the tunnel.
 func (h *Helper) conflict(tunnel netip.Prefix, via netip.Addr) string {
 	if tunnel.Bits() == 0 {
 		return "the whole internet can't be routed to the container"
@@ -249,12 +253,20 @@ func (h *Helper) conflict(tunnel netip.Prefix, via netip.Addr) string {
 		return "can't read the Docker host's routes: " + err.Error()
 	}
 	for _, entry := range all {
-		if entry.Dst == tunnel && !contains(owned, entry) {
-			through := entry.Dev
-			if entry.Gateway.IsValid() {
-				through = entry.Gateway.String()
-			}
+		if entry.Dst.Bits() == 0 || !entry.Dst.Overlaps(tunnel) || contains(owned, entry) {
+			continue
+		}
+		through := entry.Dev
+		if entry.Gateway.IsValid() {
+			through = entry.Gateway.String()
+		}
+		if entry.Dst == tunnel {
 			return fmt.Sprintf("the Docker host already has a route to %s, through %s", tunnel, through)
+		}
+		// the more specific route wins: the host would send to the container a part of what it sends there now
+		if !within(tunnel, h.Allow) {
+			return fmt.Sprintf("the VPN network %s overlaps the Docker host's route to %s, through %s. If that's meant, list %s in AUTHWAY_ROUTE_ALLOW in the .env of the Docker host",
+				tunnel, entry.Dst, through, tunnel)
 		}
 	}
 	return ""

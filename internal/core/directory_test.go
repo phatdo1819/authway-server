@@ -1,8 +1,15 @@
 package core
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/netip"
 	"strings"
 	"sync"
@@ -25,6 +32,8 @@ type fakeDirectory struct {
 	err error
 	// the passwords asked
 	checks int
+	// the settings of each Members call
+	reads []directory.Config
 	// the accounts whose password has to be changed
 	expired map[string]bool
 	// what a sync reads besides the members
@@ -35,6 +44,7 @@ type fakeDirectory struct {
 func (d *fakeDirectory) Members(cfg directory.Config) (directory.Group, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.reads = append(d.reads, cfg)
 	if d.err != nil {
 		return directory.Group{}, d.err
 	}
@@ -270,6 +280,96 @@ func TestDirectorySettings(t *testing.T) {
 	if !strings.Contains(event.Detail, "Active Directory: sync every: 15 min → 30 min") || strings.Contains(event.Detail, "Service pass") {
 		t.Errorf("event: %+v", event)
 	}
+}
+
+// The saved password of the service account goes only where it was saved for: a test or a save that would send it to
+// other domain controllers, another way, or trusting other CA certificates needs it typed again. Otherwise an
+// Administrator session could have it sent to a server of its choice, though the web UI never shows it.
+func TestDirectoryPasswordStaysWithItsServers(t *testing.T) {
+	f := setup(t)
+	fake := &fakeDirectory{}
+	f.s.opts.Directory = fake
+	by := Actor{ID: f.admin(), Username: "admin"}
+	// off: no sync reads the directory meanwhile
+	saved := directoryInput()
+	saved.Enabled = false
+	saved.Servers = []string{"dc1.example.com", "dc2.example.com"}
+	if _, err := f.s.SetDirectory(by, saved); err != nil {
+		t.Fatal(err)
+	}
+	ca := testCA(t)
+	changes := []struct {
+		name   string
+		change func(*DirectorySettings)
+	}{
+		{"another server", func(d *DirectorySettings) { d.Servers = []string{"ldap.example.net"} }},
+		{"a server added", func(d *DirectorySettings) { d.Servers = append(d.Servers, "dc3.example.com") }},
+		{"StartTLS", func(d *DirectorySettings) { d.Security = directory.SecurityStartTLS }},
+		{"a CA certificate", func(d *DirectorySettings) { d.CACertificates = ca }},
+	}
+	for _, c := range changes {
+		input := saved
+		input.Servers = append([]string{}, saved.Servers...)
+		input.BindPassword = ""
+		c.change(&input)
+		if _, err := f.s.TestDirectory(input); fieldCode(t, err, "bind_password") != "retype" {
+			t.Errorf("test, %s: %v", c.name, err)
+		}
+		if _, err := f.s.SetDirectory(by, input); fieldCode(t, err, "bind_password") != "retype" {
+			t.Errorf("save, %s: %v", c.name, err)
+		}
+		if len(fake.reads) != 0 {
+			t.Fatalf("%s: the directory was read: %+v", c.name, fake.reads)
+		}
+		// typed again, it's sent
+		input.BindPassword = "Service pass 2"
+		if test, err := f.s.TestDirectory(input); err != nil || test.Error != "" {
+			t.Fatalf("%s, typed: %+v %v", c.name, test, err)
+		}
+		if read := fake.reads[0]; read.BindPassword != "Service pass 2" {
+			t.Errorf("%s, typed: %+v", c.name, read)
+		}
+		fake.reads = nil
+	}
+	f.s.mu.Lock()
+	kept := f.s.directorySettingsLocked()
+	f.s.mu.Unlock()
+	if kept.BindPassword != "Service pass 1" || strings.Join(kept.Servers, " ") != "dc1.example.com dc2.example.com" ||
+		kept.CACertificates != "" {
+		t.Errorf("the saved settings changed: %+v", kept)
+	}
+	// some of the domain controllers, the same way: the saved password
+	input := saved
+	input.BindPassword = ""
+	input.Servers = []string{"dc2.example.com"}
+	if test, err := f.s.TestDirectory(input); err != nil || test.Error != "" {
+		t.Fatalf("fewer servers: %+v %v", test, err)
+	}
+	if read := fake.reads[0]; read.BindPassword != "Service pass 1" || strings.Join(read.Servers, " ") != "dc2.example.com" {
+		t.Errorf("fewer servers: %+v", read)
+	}
+	input.SyncMinutes = 30
+	if view, err := f.s.SetDirectory(by, input); err != nil || !view.BindPasswordSet {
+		t.Errorf("saved with fewer servers: %+v %v", view, err)
+	}
+}
+
+// testCA is the certificate of a certificate authority, in PEM
+func testCA(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Example CA"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func fieldCode(t *testing.T, err error, field string) string {

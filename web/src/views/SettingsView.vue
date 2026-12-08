@@ -6,6 +6,7 @@ import { api, ApiError, type FlowMode, type PasswordPolicy } from '../api'
 import UiButton from '../components/UiButton.vue'
 import UiHelp from '../components/UiHelp.vue'
 import UiInput from '../components/UiInput.vue'
+import UiListInput from '../components/UiListInput.vue'
 import UiNotice from '../components/UiNotice.vue'
 import UiToggle from '../components/UiToggle.vue'
 import { adminMinPassword, errorMessage, fieldMessage, policyText } from '../format'
@@ -92,6 +93,10 @@ const flowDays = ref<string | number>(90)
 const savedFlowDays = ref(90)
 const flowError = ref('')
 const savingFlows = ref(false)
+// a row each, one empty to type in when there are none
+const internalDomains = ref<string[]>([''])
+const domainsError = ref('')
+const savingDomains = ref(false)
 const flowModes: { value: FlowMode; label: string; description: string }[] = [
   { value: 'off', label: 'Off', description: 'Nothing is recorded.' },
   {
@@ -122,6 +127,7 @@ onMounted(async () => {
     historyDays.value = savedDays.value = settings.history_days
     flowMode.value = settings.flow_logs
     flowDays.value = savedFlowDays.value = settings.flow_days
+    internalDomains.value = settings.internal_domains.length ? [...settings.internal_domains] : ['']
   } catch (e) {
     notify(errorMessage(e), 'error')
   }
@@ -216,6 +222,26 @@ async function saveEnroll() {
     enrollError.value = e instanceof ApiError && e.fields.enroll_hours ? 'Enter 1 to 720 hours (30 days).' : errorMessage(e)
   } finally {
     savingEnroll.value = false
+  }
+}
+
+async function saveDomains() {
+  savingDomains.value = true
+  domainsError.value = ''
+  try {
+    const saved = await api.saveSettings({ internal_domains: internalDomains.value.map((domain) => domain.trim()).filter(Boolean) })
+    internalDomains.value = saved.internal_domains.length ? [...saved.internal_domains] : ['']
+    notify('Settings saved.')
+  } catch (e) {
+    const code = e instanceof ApiError ? e.fields.internal_domains : undefined
+    domainsError.value =
+      code === 'invalid'
+        ? 'Enter domain names, such as corp.lan or corp.example.com.'
+        : code === 'too_many'
+          ? 'Up to 32 domains.'
+          : errorMessage(e)
+  } finally {
+    savingDomains.value = false
   }
 }
 
@@ -335,6 +361,26 @@ async function saveMfa() {
           />
           <div v-if="canEdit" class="flex justify-end">
             <UiButton type="submit" variant="primary" :loading="savingHost">Save</UiButton>
+          </div>
+        </form>
+      </section>
+
+      <section :class="section">
+        <h2 class="text-base font-semibold">Names in access rules</h2>
+        <form class="mt-4 space-y-4" novalidate @submit.prevent="saveDomains">
+          <fieldset :disabled="!canEdit">
+            <UiListInput
+              v-model="internalDomains"
+              label="Internal domains"
+              placeholder="corp.lan"
+              add-label="Add domain"
+              :error="domainsError"
+              help="The domains your own DNS answers for, such as corp.lan or corp.example.com: each covers every name under it. A name in a peer's access rules opens addresses inside a server's networks only when it's under one of them. Other names only reach the internet, so whoever controls their DNS can't point them at your networks. Leave the list empty to let every name open them."
+              :helper="internalDomains.some((domain) => domain.trim()) ? '' : 'Empty: any name in an access rule can open your networks.'"
+            />
+          </fieldset>
+          <div v-if="canEdit" class="flex justify-end">
+            <UiButton type="submit" variant="primary" :loading="savingDomains">Save</UiButton>
           </div>
         </form>
       </section>

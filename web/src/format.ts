@@ -405,7 +405,7 @@ const messages: Record<string, string> = {
   ipv6_off: 'IPv6 is turned off for Authway Server. Enable it as compose.yaml shows, then recreate the container.',
   no_networks: 'Add at least one network for peers to reach. Only these networks are routed; internet traffic still uses NAT.',
   has_peers: "Can't be changed while the server has peers, because their configuration files use the current addresses.",
-  outside: "Not inside this server's networks.",
+  outside: "Not inside this server's networks or a VPN network.",
   names_only: 'This server has no networks, so enter only names, such as app.example.com.',
   invalid_ports: 'Enter ports from 1 to 65535: one such as 443, several such as 80, 443, or a range such as 8000-8090, up to 32 in a rule.',
   in_peer_access: 'A peer still has access to part of a network you removed. Change that peer first.',

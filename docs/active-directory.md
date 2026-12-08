@@ -34,8 +34,11 @@ yet.
    - **Connection**: LDAPS or StartTLS.
    - **CA certificate**: only if the domain controllers' certificates come from your own certificate authority. Paste
      it in PEM format (the text that starts with `-----BEGIN CERTIFICATE-----`). In Windows, export it from the
-     Certificates console as *Base-64 encoded X.509*.
-   - **Service account** and its **password**: `svc-authway@example.com` or the account's full DN.
+     Certificates console as *Base-64 encoded X.509*. Authway Server then trusts only the certificates pasted here
+     for the domain controllers, no public certificate authority.
+   - **Service account** and its **password**: `svc-authway@example.com` or the account's full DN. The web UI never
+     shows the saved password, and only sends it to the domain controllers, connection and CA certificate it was
+     saved with: after a change of those, or to test other ones, type it again.
    - **Search base**: usually your whole domain, such as `DC=example,DC=com`.
    - **VPN users group**: the group's full distinguished name, such as
      `CN=VPN Users,OU=Groups,DC=example,DC=com`. In *Active Directory Users and Computers*, turn on *View › Advanced

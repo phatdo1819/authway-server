@@ -2,6 +2,7 @@ package hostroute
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // System changes the host with ip and nft: the helper runs on the network of the host, with NET_ADMIN.
@@ -17,14 +19,25 @@ type System struct{}
 // the names of the interfaces that go into a rule: those of Docker, br-0123456789ab or docker0, and the usual ones
 var interfaceName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
+// commandTimeout is the longest an ip or nft command may take: one that hangs would hold the helper, which no longer
+// writes its report, so its health check fails and the System page says it stopped
+var commandTimeout = 20 * time.Second
+
 func command(stdin string, name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// killed, its output is read no longer than this: a child of it could keep it open
+	cmd.WaitDelay = time.Second
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return out, fmt.Errorf("%s %s: no answer after %s", name, strings.Join(args, " "), commandTimeout)
+	}
 	if err != nil {
 		if text := strings.TrimSpace(stderr.String()); text != "" {
 			return out, fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), text)

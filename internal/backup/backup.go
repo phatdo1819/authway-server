@@ -26,6 +26,9 @@ const (
 	// the passphrases that people choose
 	MinPassphrase = 12
 	MaxPassphrase = 1024
+	// the sizes of AES-GCM: of its nonce, and of the tag after the content
+	gcmNonceSize = 12
+	gcmTagSize   = 16
 	// a larger file isn't a backup: a thousand peers make less than 2 MiB
 	MaxSize = 8 << 20
 )
@@ -109,6 +112,10 @@ func Open(data []byte, passphrase string) ([]byte, time.Time, error) {
 	if len(data) > MaxSize {
 		return nil, time.Time{}, ErrFormat
 	}
+	// the key takes time and memory: nothing that can't open is given one
+	if len(passphrase) > MaxPassphrase {
+		return nil, time.Time{}, ErrPassphrase
+	}
 	var e envelope
 	if err := json.Unmarshal(data, &e); err != nil || e.Format != Format {
 		return nil, time.Time{}, ErrFormat
@@ -124,7 +131,9 @@ func Open(data []byte, passphrase string) ([]byte, time.Time, error) {
 	salt, err1 := base64.StdEncoding.DecodeString(k.Salt)
 	nonce, err2 := base64.StdEncoding.DecodeString(e.Nonce)
 	sealed, err3 := base64.StdEncoding.DecodeString(e.Data)
-	if errors.Join(err1, err2, err3) != nil || len(salt) < 16 || len(salt) > 64 {
+	// the nonce and the tag of AES-GCM checked before the key is made
+	if errors.Join(err1, err2, err3) != nil || len(salt) < 16 || len(salt) > 64 || len(nonce) != gcmNonceSize ||
+		len(sealed) < gcmTagSize {
 		return nil, time.Time{}, ErrFormat
 	}
 	aead, err := newAEAD(passphrase, salt, k)

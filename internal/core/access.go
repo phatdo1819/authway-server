@@ -21,7 +21,7 @@ import (
 // checkAccess returns the access rules of a peer from the input: nil for all the networks of its server. Missing from
 // the input, they stay as they were, so an older web UI can't take them away; an empty list is all the networks. A
 // bare address is that one host.
-func checkAccess(input *[]string, current []string, server *store.Server, c *checks) []string {
+func checkAccess(input *[]string, current []string, server *store.Server, tunnels []netip.Prefix, c *checks) []string {
 	if input == nil {
 		return current
 	}
@@ -65,10 +65,13 @@ func checkAccess(input *[]string, current []string, server *store.Server, c *che
 			}
 			continue
 		}
+		// or addresses of other peers: the only ones it starts connections to, where its server lets its peers reach
+		// others. A server without networks takes them too
+		toPeers := insideAny(prefix, tunnels)
 		switch {
-		case len(networks) == 0:
+		case !toPeers && len(networks) == 0:
 			c.fail("access", "names_only")
-		case !insideAny(prefix, networks):
+		case !toPeers && !insideAny(prefix, networks):
 			c.fail("access", "outside")
 		case !ports.All():
 			// a rule of its own in the firewall: it can overlap the others
@@ -199,6 +202,33 @@ func peerAccess(peer *store.Peer, networks []netip.Prefix) []netip.Prefix {
 	return list
 }
 
+// tunnelsOf are the VPN networks of servers, IPv4 and IPv6: the access rules of a peer take the addresses of peers
+// inside them
+func tunnelsOf(servers []store.Server) []netip.Prefix {
+	var list []netip.Prefix
+	for index := range servers {
+		if tunnel, err := netip.ParsePrefix(servers[index].Network); err == nil {
+			list = append(list, tunnel.Masked())
+		}
+		if tunnel6 := tunnel6Of(&servers[index]); tunnel6.IsValid() {
+			list = append(list, tunnel6)
+		}
+	}
+	return list
+}
+
+// peerToPeers is what the firewall gets of the access rules of a peer that are addresses of peers, inside the VPN
+// networks, with their ports
+func peerToPeers(peer *store.Peer, tunnels []netip.Prefix) []network.PortAccess {
+	var list []network.PortAccess
+	for _, text := range peer.Access {
+		if rule, ok := parseRule(text); ok && rule.prefix.IsValid() && insideAny(rule.prefix, tunnels) {
+			list = append(list, network.PortAccess{Prefix: rule.prefix, Ports: rule.ports})
+		}
+	}
+	return list
+}
+
 // peerPortAccess is what the firewall gets of the access rules of a peer with ports, inside the networks of its
 // server
 func peerPortAccess(peer *store.Peer, networks []netip.Prefix) []network.PortAccess {
@@ -255,12 +285,12 @@ func allowedNetworks(server *store.Server, peer *store.Peer) []string {
 }
 
 // checkNetworksOfPeers refuses networks of a server that leave out what the access rules of its peers reach: the
-// peers are changed first.
-func checkNetworksOfPeers(server *store.Server, peers []store.Peer, c *checks) {
+// peers are changed first. The rules to other peers, inside tunnels, don't depend on them.
+func checkNetworksOfPeers(server *store.Server, peers []store.Peer, tunnels []netip.Prefix, c *checks) {
 	networks := parsePrefixes(server.Networks)
 	for _, peer := range peers {
 		for _, prefix := range accessPrefixes(peer.Access) {
-			if !insideAny(prefix, networks) {
+			if !insideAny(prefix, networks) && !insideAny(prefix, tunnels) {
 				c.fail("networks", "in_peer_access")
 				return
 			}

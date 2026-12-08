@@ -17,6 +17,9 @@
 # - routes only private IPv4 and unique local IPv6 (fc00::/7) tunnel networks: a public one, a global IPv6 prefix of
 #   your provider say, needs AUTHWAY_ROUTE_PUBLIC below, in .env, the networks separated by commas. Set here, on the
 #   Docker host, out of reach of the container
+# - refuses a tunnel network that overlaps another route of the host (not the default one), such as 10.8.0.0/24 when
+#   the host reaches 10.0.0.0/8 through a router: that part of the host's traffic would go to the container. If the
+#   VPN network is carved out of such a network on purpose, list it in AUTHWAY_ROUTE_ALLOW below, in .env
 # - needs NET_ADMIN on the network of the host: that's why it's a file of its own, for routed servers only
 # - works on a virtual machine and on Wi-Fi, unlike compose.macvlan.yaml: the container needs no MAC address of its
 #   own, and the web UI stays at the address of the host
@@ -47,6 +50,7 @@ services:
     environment:
       AUTHWAY_HOST_ROUTES: /host-routes
       AUTHWAY_ROUTE_PUBLIC: ${AUTHWAY_ROUTE_PUBLIC:-}
+      AUTHWAY_ROUTE_ALLOW: ${AUTHWAY_ROUTE_ALLOW:-}
     volumes:
       - host-routes:/host-routes
     healthcheck:

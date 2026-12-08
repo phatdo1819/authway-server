@@ -102,9 +102,14 @@ func quoteCell(text string) string {
 }
 
 // safeCell keeps a spreadsheet from reading a cell as a formula: names, details and typed usernames come from
-// outside
+// outside. A cell that starts with a control character, or whose first character after spaces starts a formula
+// (= + - @, and | for the commands of LibreOffice), starts with ' instead.
 func safeCell(text string) string {
-	if text != "" && strings.ContainsRune("=+-@\t\r", rune(text[0])) {
+	if text == "" {
+		return text
+	}
+	first := strings.TrimLeft(text, " ")
+	if text[0] < ' ' || text[0] == 0x7f || first != "" && strings.ContainsRune("=+-@|", rune(first[0])) {
 		return "'" + text
 	}
 	return text

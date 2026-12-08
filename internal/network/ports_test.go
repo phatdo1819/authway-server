@@ -156,3 +156,38 @@ func TestRulesWithPorts(t *testing.T) {
 		t.Errorf("command: %s", command)
 	}
 }
+
+// The set of a list of ports has 64 bits of a hash in its name, still short enough for the kernel. Two lists whose
+// sets would have the same name: the second is left out, so the ruleset never declares a set twice, which would fail
+// it whole and take every tunnel down.
+func TestPortsSetNames(t *testing.T) {
+	if name := LearnedPortsSet("wg999", true, "tcp/445"); len(name) != len("wg999_lp6_")+16 || len(name) > 31 {
+		t.Errorf("name: %s", name)
+	}
+	if LearnedPortsSet("wg0", false, "tcp/445") == LearnedPortsSet("wg0", false, "tcp/80") {
+		t.Error("two lists, one name")
+	}
+	smb, _ := ParsePorts([]string{"tcp/445"})
+	web, _ := ParsePorts([]string{"tcp/80,443"})
+	state := State{LoginPort: 8181, ResolverPort: 8154, Servers: []Server{{
+		Interface: "wg0", Gated: true, Address: netip.MustParsePrefix("10.8.0.1/24"),
+		Networks: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		Peers: []Peer{{Address: netip.MustParseAddr("10.8.0.2"), Access: []netip.Prefix{}, Names: true,
+			NamePorts: []Ports{smb, web}}},
+	}}}
+	declared := func(rules string) int { return strings.Count(rules, "\tset wg0_lp_") }
+	if got := declared(Ruleset(state)); got != 2 {
+		t.Fatalf("sets: %d", got)
+	}
+	saved := portsSetHash
+	portsSetHash = func(string) uint64 { return 42 }
+	t.Cleanup(func() { portsSetHash = saved })
+	rules := Ruleset(state)
+	if got := declared(rules); got != 1 {
+		t.Errorf("a clash: %d sets declared:\n%s", got, rules)
+	}
+	// the first by its text stays: its traffic, and only its
+	if !strings.Contains(rules, "tcp dport 445") || strings.Contains(rules, "tcp dport { 80, 443 }") {
+		t.Errorf("rules of a clash:\n%s", rules)
+	}
+}

@@ -12,8 +12,8 @@
 #   AUTHWAY_SECRETS_KEY=<base64>       the key that encrypts the secrets in the database (the private keys, the
 #                                      authenticators, the password of Active Directory): 32 random bytes in base64,
 #                                      as head -c 32 /dev/urandom | base64 makes them. Keep a copy away from this host.
-#                                      Or a file with it, as a Docker secret: AUTHWAY_SECRETS_KEY_FILE in
-#                                      docs/good-to-know.md
+#                                      Or a file with it, as a Docker secret: compose.secrets.yaml, as
+#                                      install.sh does
 services:
   authway-server:
     build:

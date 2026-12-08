@@ -12,6 +12,10 @@ import (
 // without a password, as Add user makes them.
 func TestImport(t *testing.T) {
 	f := setup(t)
+	// the administrator who imports, testActor: checked again after the hashes
+	if id := f.admin(); id != testActor.ID {
+		t.Fatalf("the first administrator: %d", id)
+	}
 	f.user("carol")
 	bom := string(rune(0xfeff))
 	file := bom + "User Name;Display name;PASSWORD\r\n" +
@@ -89,6 +93,10 @@ func TestImport(t *testing.T) {
 // nothing.
 func TestImportErrors(t *testing.T) {
 	f := setup(t)
+	// the administrator who imports, testActor: checked again after the hashes
+	if id := f.admin(); id != testActor.ID {
+		t.Fatalf("the first administrator: %d", id)
+	}
 	f.user("carol")
 	file := "username,full_name,password\n" +
 		"ok,,Okay-pass-123\n" +
@@ -163,6 +171,10 @@ func TestNewPassword(t *testing.T) {
 // cells say: those users don't change, their passwords neither. The other rows are checked and added as always.
 func TestImportSkip(t *testing.T) {
 	f := setup(t)
+	// the administrator who imports, testActor: checked again after the hashes
+	if id := f.admin(); id != testActor.ID {
+		t.Fatalf("the first administrator: %d", id)
+	}
 	carol := f.user("carol")
 	before, _ := f.db.Q().UserByName("carol")
 	file := "username,full_name,password\n" +

@@ -108,6 +108,13 @@ func (s *Service) Import(by Actor, input ImportInput) (*ImportResult, error) {
 		return nil, err
 	}
 	s.mu.Lock()
+	// who imports, and the generation of the configuration: the hashes can take minutes, then both are checked again
+	actor, err := s.db.Q().Admin(by.ID)
+	generation := s.generation
+	if err != nil {
+		s.mu.Unlock()
+		return nil, notFound(err)
+	}
 	plan, err := s.planImportLocked(lines, input.SkipExisting)
 	policy := s.policyLocked()
 	s.mu.Unlock()
@@ -143,6 +150,10 @@ func (s *Service) Import(by Actor, input ImportInput) (*ImportResult, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// a backup restored, or the administrator disabled or given another role, while the passwords were hashed
+	if _, err := s.sameAdminLocked(actor, generation, ""); err != nil {
+		return nil, err
+	}
 	// another administrator may have added or deleted a user meanwhile: checked again
 	if plan, err = s.planImportLocked(lines, input.SkipExisting); err != nil {
 		return nil, err

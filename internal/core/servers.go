@@ -241,7 +241,11 @@ func (s *Service) UpdateServer(by Actor, id int64, input ServerInput) (*ServerVi
 	}
 	// the networks keep what the access rules of the peers reach
 	var c checks
-	checkNetworksOfPeers(server, peers, &c)
+	all, err := q.Servers()
+	if err != nil {
+		return nil, err
+	}
+	checkNetworksOfPeers(server, peers, tunnelsOf(all), &c)
 	if err := c.err(); err != nil {
 		return nil, err
 	}

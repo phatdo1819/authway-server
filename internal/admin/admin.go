@@ -1041,6 +1041,9 @@ func (a *Admin) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": refused.Code})
 	case errors.Is(err, core.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+	case errors.Is(err, core.ErrStale):
+		// a backup was restored during the request: as for the next one, a new login
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "not_authenticated"})
 	case errors.Is(err, errBadRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 	default:

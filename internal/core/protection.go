@@ -472,21 +472,17 @@ func (s *Service) RedirectTarget(address netip.Addr) (netip.Addr, netip.Addr, bo
 	if !ok || !peer4.IsValid() || !server.Enabled || !server.Gated() || !server.Redirect {
 		return netip.Addr{}, netip.Addr{}, false
 	}
-	peers, err := q.Peers(server.ID)
-	if err != nil {
+	// that peer only: each redirected request and DNS query of a peer not logged in asks
+	peer, err := q.PeerByAddress(server.ID, peer4.String())
+	if err != nil || !peer.Enabled {
 		return netip.Addr{}, netip.Addr{}, false
 	}
-	for _, peer := range peers {
-		if peer.Enabled && peer.Address == peer4.String() {
-			tunnel, _ := netip.ParsePrefix(server.Network)
-			var own6 netip.Addr
-			if tunnel6 := tunnel6Of(server); tunnel6.IsValid() {
-				own6 = serverAddress(tunnel6)
-			}
-			return serverAddress(tunnel), own6, true
-		}
+	tunnel, _ := netip.ParsePrefix(server.Network)
+	var own6 netip.Addr
+	if tunnel6 := tunnel6Of(server); tunnel6.IsValid() {
+		own6 = serverAddress(tunnel6)
 	}
-	return netip.Addr{}, netip.Addr{}, false
+	return serverAddress(tunnel), own6, true
 }
 
 // inTunnel finds the server whose tunnel has an address of a peer, and the IPv4 address of that peer: the address

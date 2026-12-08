@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,8 +14,10 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,8 +106,16 @@ func TestCAPool(t *testing.T) {
 		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
 	der, _ := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	text := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	if pool, err := CAPool(text); pool == nil || err != nil {
+	pool, err := CAPool(text)
+	if pool == nil || err != nil {
 		t.Errorf("a CA certificate: %v %v", pool, err)
+	}
+	// that one only, not the public ones of the system with it
+	certificate, _ := x509.ParseCertificate(der)
+	only := x509.NewCertPool()
+	only.AddCert(certificate)
+	if pool != nil && !pool.Equal(only) {
+		t.Error("the pool has other certificates than the one given")
 	}
 	if _, err := CAPool(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("junk")}))); err == nil {
 		t.Error("a damaged certificate")
@@ -421,4 +432,178 @@ func TestDomainOf(t *testing.T) {
 			t.Errorf("%s: %s, want %s", dn, got, want)
 		}
 	}
+}
+
+// A group far too big is refused once a page takes it past MaxMembers, not after all of it is read: Domain Users of a
+// big domain would take hundreds of MB at every sync. A group under the limit comes whole, page by page.
+func TestMembersStopsPastTheLimit(t *testing.T) {
+	small, ca, served := pagingController(t, 2*pageSize+200)
+	cfg := Config{Servers: []string{small}, Security: SecurityLDAPS, CACertificates: ca, BindUser: "svc", BindPassword: "secret",
+		BaseDN: "DC=example,DC=com", Group: "CN=VPN Users,DC=example,DC=com", Timeout: 5 * time.Second}
+	group, err := LDAP{}.Members(cfg)
+	if err != nil || len(group.Members) != 2*pageSize+200 || served.Load() != 3 {
+		t.Fatalf("members: %d, pages: %d, %v", len(group.Members), served.Load(), err)
+	}
+	if first, last := group.Members[0].Username, group.Members[len(group.Members)-1].Username; first != "user00000" || last != "user01199" {
+		t.Errorf("members %s to %s", first, last)
+	}
+	big, ca, served := pagingController(t, MaxMembers+5*pageSize)
+	cfg.Servers, cfg.CACertificates = []string{big}, ca
+	_, err = LDAP{}.Members(cfg)
+	if err == nil || !strings.Contains(err.Error(), "more than 10,000 members") {
+		t.Fatalf("a group too big: %v", err)
+	}
+	// the page that took it past the limit is the last one read
+	if pages := served.Load(); pages != MaxMembers/pageSize+1 {
+		t.Errorf("pages read: %d", pages)
+	}
+}
+
+// pagingController is a domain controller with TLS that accepts any bind and answers the paged searches with total
+// members, pageSize at a time, the cookie of the next page in each answer. It returns its address, its certificate to
+// trust, and the count of the pages it sent.
+func pagingController(t *testing.T, total int) (string, string, *atomic.Int32) {
+	t.Helper()
+	config, ca := controllerTLS(t)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := &atomic.Int32{}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				for {
+					id, op, request, err := readMessage(conn)
+					if err != nil {
+						return
+					}
+					switch op {
+					case 0x60: // BindRequest
+						conn.Write(message(id, tlv(0x61, ldapSuccess()...)))
+					case 0x63: // SearchRequest
+						if !bytes.Contains(request, []byte(ldap.ControlTypePaging)) {
+							// not the members: the expiry of the service account's password
+							conn.Write(message(id, tlv(0x65, ldapSuccess()...)))
+							continue
+						}
+						page := 0
+						if at := bytes.Index(request, []byte("page")); at >= 0 && at+8 <= len(request) {
+							page, _ = strconv.Atoi(string(request[at+4 : at+8]))
+						}
+						served.Add(1)
+						var out []byte
+						for index := page * pageSize; index < min(total, (page+1)*pageSize); index++ {
+							guid := make([]byte, 16)
+							guid[12], guid[13], guid[14], guid[15] = byte(index>>24), byte(index>>16), byte(index>>8), byte(index)
+							name := fmt.Sprintf("user%05d", index)
+							out = append(out, message(id, tlv(0x64, octets("CN="+name+",DC=example,DC=com"), tlv(0x30,
+								attribute("objectGUID", string(guid)), attribute("sAMAccountName", name),
+								attribute("userAccountControl", "512"), attribute("accountExpires", "0"))))...)
+						}
+						cookie := ""
+						if (page+1)*pageSize < total {
+							cookie = fmt.Sprintf("page%04d", page+1)
+						}
+						control := tlv(0x30, octets(ldap.ControlTypePaging), octets(string(tlv(0x30, integer(0), octets(cookie)))))
+						out = append(out, message(id, tlv(0x65, ldapSuccess()...), tlv(0xa0, control))...)
+						conn.Write(out)
+					default: // UnbindRequest, AbandonRequest
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return listener.Addr().String(), ca, served
+}
+
+// controllerTLS is a certificate of 127.0.0.1 for a fake domain controller, and that certificate in PEM to trust
+func controllerTLS(t *testing.T) (*tls.Config, string) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	template := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "dc"},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}},
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// readMessage reads an LDAP message: its ID, the tag of its operation, and all of it
+func readMessage(conn net.Conn) (int, byte, []byte, error) {
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return 0, 0, nil, err
+	}
+	length := int(header[1])
+	if length >= 0x80 {
+		size := make([]byte, length&0x7f)
+		if _, err := io.ReadFull(conn, size); err != nil {
+			return 0, 0, nil, err
+		}
+		length = 0
+		for _, b := range size {
+			length = length<<8 | int(b)
+		}
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(conn, body); err != nil {
+		return 0, 0, nil, err
+	}
+	// the message ID, a short INTEGER, then the operation
+	if len(body) < 3 || body[0] != 0x02 || len(body) < 2+int(body[1])+1 {
+		return 0, 0, nil, errors.New("not an LDAP message")
+	}
+	id := 0
+	for _, b := range body[2 : 2+int(body[1])] {
+		id = id<<8 | int(b)
+	}
+	return id, body[2+int(body[1])], body, nil
+}
+
+// the BER of the answers
+func tlv(tag byte, parts ...[]byte) []byte {
+	content := bytes.Join(parts, nil)
+	length := len(content)
+	var head []byte
+	switch {
+	case length < 0x80:
+		head = []byte{tag, byte(length)}
+	case length < 0x100:
+		head = []byte{tag, 0x81, byte(length)}
+	case length < 0x10000:
+		head = []byte{tag, 0x82, byte(length >> 8), byte(length)}
+	default:
+		head = []byte{tag, 0x83, byte(length >> 16), byte(length >> 8), byte(length)}
+	}
+	return append(head, content...)
+}
+
+func integer(value int) []byte {
+	if value < 0x80 {
+		return []byte{0x02, 0x01, byte(value)}
+	}
+	return []byte{0x02, 0x03, byte(value >> 16), byte(value >> 8), byte(value)}
+}
+
+func octets(text string) []byte { return tlv(0x04, []byte(text)) }
+
+func attribute(name, value string) []byte { return tlv(0x30, octets(name), tlv(0x31, octets(value))) }
+
+// an LDAPResult of success: resultCode, matchedDN, diagnosticMessage
+func ldapSuccess() [][]byte { return [][]byte{{0x0a, 0x01, 0x00}, octets(""), octets("")} }
+
+func message(id int, parts ...[]byte) []byte {
+	return tlv(0x30, append([][]byte{integer(id)}, parts...)...)
 }

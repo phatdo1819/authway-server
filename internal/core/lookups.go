@@ -196,8 +196,10 @@ func (s *Service) lookupPeersLocked() map[lookupKey][]lookupPeer {
 		return work
 	}
 	open := map[int64]bool{}
+	now := s.now().Unix()
 	for _, session := range sessions {
-		if session.PausedAt == 0 {
+		// not paused, and not past its end, which the next Tick would see
+		if session.PausedAt == 0 && now < session.ExpiresAt {
 			open[session.PeerID] = true
 		}
 	}

@@ -27,6 +27,8 @@ type UserInput struct {
 }
 
 func (s *Service) CreateUser(by Actor, input UserInput) (*UserView, error) {
+	// the hash takes time: out of the lock. A backup restored meanwhile ends the session of the request
+	generation := s.Generation()
 	user := &store.User{}
 	hash, err := s.checkUser(input, user, true)
 	if err != nil {
@@ -34,6 +36,9 @@ func (s *Service) CreateUser(by Actor, input UserInput) (*UserView, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.generation != generation {
+		return nil, ErrStale
+	}
 	if _, err := s.db.Q().UserByName(user.Username); err == nil {
 		return nil, &ValidationError{Fields: map[string]string{"username": "taken"}}
 	}
@@ -53,7 +58,8 @@ func (s *Service) CreateUser(by Actor, input UserInput) (*UserView, error) {
 }
 
 func (s *Service) UpdateUser(by Actor, id int64, input UserInput) (*UserView, error) {
-	// the hash takes time: out of the lock
+	// the hash takes time: out of the lock. A backup restored meanwhile can give the id to another user
+	generation := s.Generation()
 	var checked store.User
 	hash, err := s.checkUser(input, &checked, false)
 	if err != nil {
@@ -61,6 +67,9 @@ func (s *Service) UpdateUser(by Actor, id int64, input UserInput) (*UserView, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.generation != generation {
+		return nil, ErrStale
+	}
 	// the user of now, not of before the hash: an authenticator set up meanwhile stays
 	current, err := s.db.Q().User(id)
 	if err != nil {

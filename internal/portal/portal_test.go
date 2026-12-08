@@ -164,6 +164,17 @@ func TestRedirect(t *testing.T) {
 	if w.Code != 404 {
 		t.Fatalf("not a peer: %d", w.Code)
 	}
+	// a flood of one peer: each request reads the peer under the lock of the core
+	r.RemoteAddr = "10.8.0.2:50000"
+	codes := map[int]int{}
+	for range 300 {
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		codes[w.Code]++
+	}
+	if codes[302] < 150 || codes[429] < 50 || codes[302]+codes[429] != 300 {
+		t.Errorf("a flood: %v", codes)
+	}
 }
 
 func TestLimiter(t *testing.T) {

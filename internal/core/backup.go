@@ -67,6 +67,9 @@ type backupSettings struct {
 	// the flow logs: "" and 0 when never set, and in the backups made before them: off, the default days
 	FlowLogs string `json:"flow_logs,omitempty"`
 	FlowDays int    `json:"flow_days,omitempty"`
+	// none when never set, and in the backups made before them: every name opens the networks. An older Authway
+	// Server restores the backup without them, and lets every name open them, as it does anyway
+	InternalDomains []string `json:"internal_domains,omitempty"`
 }
 
 // backupDevice is the device of a peer, or its enrollment: a restore on a new host keeps the devices enrolled,
@@ -204,7 +207,7 @@ type restorePlan struct {
 // Backup seals the configuration for the administrator by, who gives the password: a session alone can't take the
 // keys of every tunnel. It returns the name of the file and its content.
 func (s *Service) Backup(by Actor, password, passphrase string) (string, []byte, error) {
-	admin, err := s.Admin(by.ID)
+	admin, generation, err := s.adminAt(by.ID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -219,6 +222,10 @@ func (s *Service) Backup(by Actor, password, passphrase string) (string, []byte,
 		return "", nil, err
 	}
 	s.mu.Lock()
+	if _, err := s.sameAdminLocked(admin, generation, "password"); err != nil {
+		s.mu.Unlock()
+		return "", nil, err
+	}
 	now := s.now()
 	content, err := s.backupContentLocked(now)
 	s.mu.Unlock()
@@ -231,7 +238,7 @@ func (s *Service) Backup(by Actor, password, passphrase string) (string, []byte,
 	}
 	// the key takes time and memory: out of the lock, in the turn of the hashes of the web UI
 	var sealed []byte
-	secret.Shared(nil, func() { sealed, err = backup.Seal(data, passphrase, now) })
+	shared(nil, func() { sealed, err = backup.Seal(data, passphrase, now) })
 	if err != nil {
 		return "", nil, err
 	}
@@ -303,7 +310,7 @@ func (s *Service) backupContentLocked(now time.Time) (*backupContent, error) {
 		Version: BackupVersion, CreatedAt: now.Unix(), MadeBy: "Authway Server " + version,
 		Settings: backupSettings{PublicHost: host, PasswordPolicy: s.policyLocked(), RequireAdminMFA: s.requireAdminMFALocked(),
 			EnrollHours: hours, HistoryDays: days, AdminRememberDays: remember, Directory: directorySettings,
-			FlowLogs: flowMode, FlowDays: flowDays},
+			FlowLogs: flowMode, FlowDays: flowDays, InternalDomains: s.internalDomainsLocked()},
 		Admins: []backupAdmin{}, Users: []backupUser{}, Servers: []backupServer{}, Peers: []backupPeer{},
 		Devices: []backupDevice{},
 	}
@@ -415,7 +422,7 @@ func (s *Service) CheckBackup(by Actor, data []byte, passphrase string) (*Backup
 // open sessions end, the alerts go, the history and the events stay. The administrators are the ones of the backup:
 // the caller logs out every session of the web UI.
 func (s *Service) Restore(by Actor, password string, data []byte, passphrase string) (*BackupSummary, error) {
-	admin, err := s.Admin(by.ID)
+	admin, generation, err := s.adminAt(by.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -432,6 +439,9 @@ func (s *Service) Restore(by Actor, password string, data []byte, passphrase str
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.sameAdminLocked(admin, generation, "password"); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	var ended int64
 	err = s.db.Tx(func(tx *store.Tx) error {
@@ -474,10 +484,18 @@ func (s *Service) Restore(by Actor, password string, data []byte, passphrase str
 			}
 			directorySettings = string(data)
 		}
+		domains := ""
+		if len(plan.settings.InternalDomains) > 0 {
+			data, err := json.Marshal(plan.settings.InternalDomains)
+			if err != nil {
+				return err
+			}
+			domains = string(data)
+		}
 		for key, value := range map[string]string{
 			"public_host": plan.settings.PublicHost, "password_policy": string(policy), "require_admin_mfa": mfa,
 			"enroll_hours": hours, "history_days": days, metaRememberDays: remember, metaDirectory: directorySettings,
-			"flow_logs": plan.settings.FlowLogs, "flow_days": flowDays,
+			"flow_logs": plan.settings.FlowLogs, "flow_days": flowDays, metaInternalDomains: domains,
 		} {
 			if err := tx.SetMeta(key, value); err != nil {
 				return err
@@ -561,7 +579,7 @@ func openBackup(data []byte, passphrase string) (*backupContent, error) {
 	}
 	var plain []byte
 	var err error
-	secret.Shared(nil, func() { plain, _, err = backup.Open(data, passphrase) })
+	shared(nil, func() { plain, _, err = backup.Open(data, passphrase) })
 	switch {
 	case errors.Is(err, backup.ErrPassphrase):
 		return nil, &ValidationError{Fields: map[string]string{"passphrase": "wrong"}}
@@ -631,8 +649,13 @@ func (s *Service) checkBackup(content *backupContent, asker string) (*restorePla
 	if days := plan.settings.FlowDays; days != 0 && (days < 1 || days > MaxFlowDays) {
 		return nil, badBackup("the days of the flow logs aren't valid")
 	}
+	if domains, ok := checkInternalDomains(plan.settings.InternalDomains); !ok || len(domains) > MaxInternalDomains {
+		return nil, badBackup("the internal domains aren't valid")
+	} else {
+		plan.settings.InternalDomains = domains
+	}
 	if plan.settings.Directory != nil {
-		checked, err := checkDirectory(*plan.settings.Directory, "")
+		checked, err := checkDirectory(*plan.settings.Directory, DirectorySettings{})
 		if err != nil {
 			return nil, badBackup("the Active Directory settings aren't valid: %v", err)
 		}
@@ -767,6 +790,11 @@ func (s *Service) checkBackup(content *backupContent, asker string) (*restorePla
 	perServer := map[int64]*taken{}
 	peerIDs := map[int64]bool{}
 	publicKeys := map[string]bool{}
+	var backupServers []store.Server
+	for _, server := range byID {
+		backupServers = append(backupServers, server)
+	}
+	tunnels := tunnelsOf(backupServers)
 	for _, b := range content.Peers {
 		name := strings.TrimSpace(b.Name)
 		server, ok := byID[b.ServerID]
@@ -804,7 +832,7 @@ func (s *Service) checkBackup(content *backupContent, asker string) (*restorePla
 		var access []string
 		if b.Access != nil {
 			var c checks
-			if access = checkAccess(&b.Access, nil, &server, &c); c.err() != nil {
+			if access = checkAccess(&b.Access, nil, &server, tunnels, &c); c.err() != nil {
 				return nil, badBackup("the access rules of the peer %s aren't valid", short(name))
 			}
 		}

@@ -3,7 +3,9 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -332,5 +334,38 @@ func TestSchemaChange(t *testing.T) {
 	}
 	if schemaOf(t, newer) != Schema()+1 {
 		t.Error("the schema of a newer database")
+	}
+}
+
+// A data folder whose name has characters that a URI reads, # and %, and ? where the system allows it: the database
+// is in that folder, not at a path cut there.
+func TestPathWithURICharacters(t *testing.T) {
+	name := "VPN #2 at 100%"
+	if runtime.GOOS != "windows" {
+		name += " ok?"
+	}
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "authway.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Q().SetMeta("probe", "here"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the database isn't in its folder: %v", err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if value, err := again.Q().Meta("probe"); err != nil || value != "here" {
+		t.Errorf("read back: %q %v", value, err)
 	}
 }

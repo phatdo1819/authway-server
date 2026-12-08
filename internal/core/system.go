@@ -3,6 +3,7 @@ package core
 import (
 	"time"
 
+	"github.com/phatdo1819/authway-server/internal/store"
 	"github.com/phatdo1819/authway-server/internal/system"
 )
 
@@ -26,6 +27,9 @@ func (s *Service) System() (system.Snapshot, error) {
 		}
 	}
 	servers, err := s.db.Q().Servers()
+	if err == nil {
+		state.Names = s.namesStateLocked(servers)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return system.Snapshot{}, err
@@ -48,6 +52,30 @@ func (s *Service) System() (system.Snapshot, error) {
 	}
 	// it reads files and the disks: outside the lock
 	return s.opts.System.Snapshot(state), nil
+}
+
+// namesStateLocked is what the names in the access rules may open: nil when no enabled peer of an enabled server with
+// networks has names
+func (s *Service) namesStateLocked(servers []store.Server) *system.NamesState {
+	count := 0
+	for _, server := range servers {
+		if !server.Enabled || len(server.Networks) == 0 {
+			continue
+		}
+		peers, err := s.db.Q().Peers(server.ID)
+		if err != nil {
+			continue
+		}
+		for _, peer := range peers {
+			if peer.Enabled && hasNames(peer.Access) {
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return &system.NamesState{Peers: count, InternalDomains: s.internalDomainsLocked()}
 }
 
 // SystemHistory is the history of the latest seconds, the points after since only.

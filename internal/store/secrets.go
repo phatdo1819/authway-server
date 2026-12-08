@@ -302,7 +302,7 @@ func (s *Store) copiesNotEncrypted() []string {
 
 // encryptedCopy says whether a copy of the database has its secrets encrypted: not when it can't be read
 func encryptedCopy(path string) bool {
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	db, err := sql.Open("sqlite", "file:"+uriPath(path)+"?mode=ro&immutable=1")
 	if err != nil {
 		return false
 	}

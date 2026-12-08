@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/phatdo1819/authway-server/internal/peerconf"
 )
@@ -23,6 +24,10 @@ const DNSTTL = 1
 func (p *Portal) RedirectHandler() http.Handler {
 	return headers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		address, _ := p.client(r)
+		if !p.redirectLimiter.allow(address, time.Now()) {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
 		server, _, ok := p.core.RedirectTarget(address)
 		if !ok {
 			http.NotFound(w, r)
@@ -64,6 +69,9 @@ func (p *Portal) ServeDNS(ctx context.Context, address string) error {
 		source = source.Unmap()
 		if p.devPeer.IsValid() && source.IsLoopback() {
 			source = p.devPeer
+		}
+		if !p.redirectLimiter.allow(source, time.Now()) {
+			continue
 		}
 		server, server6, ok := p.core.RedirectTarget(source)
 		if !ok {

@@ -47,6 +47,10 @@ const (
 	// a stand-in address keeps its internet address this long after the last peer that could use it: a device that
 	// keeps an answer longer than it should still reaches the same site, not another one
 	StandInGrace = 24 * time.Hour
+	// the new stand-in addresses that the names of one peer make in StandInGrace: each stays StandInGrace after its
+	// last use, so without it a peer with a wildcard rule over a zone it controls could take them all, answer after
+	// answer, and the internet names of the other peers would go to their devices as they are
+	MaxNewStandIns = 2048
 	// the names kept for each address a peer learned, the latest ones: one left out only closes the address sooner
 	// when the rules change
 	maxTaughtBy = 16
@@ -144,6 +148,41 @@ func (s *Service) standInLocked(real netip.Addr) (address netip.Addr, created, o
 		s.standInsFull = true
 	}
 	return netip.Addr{}, false, false
+}
+
+// standInShare counts the stand-in addresses that the names of a peer made since a time: see MaxNewStandIns
+type standInShare struct {
+	since  time.Time
+	made   int
+	warned bool
+}
+
+// newStandInLocked tells whether the names of a peer can make a new stand-in address now: within its share, which
+// starts again StandInGrace after its first one. Past it, the warning comes once.
+func (s *Service) newStandInLocked(server *store.Server, peer *store.Peer, now time.Time) bool {
+	share := s.standInShares[peer.ID]
+	if share == nil || now.Sub(share.since) >= StandInGrace {
+		share = &standInShare{since: now}
+		s.standInShares[peer.ID] = share
+	}
+	if share.made < MaxNewStandIns {
+		return true
+	}
+	if !share.warned {
+		s.log.Warn("the names of a peer gave too many new internet addresses in a day: the next ones go to its device as they are, not through the VPN",
+			"server", server.Name, "peer", peer.Name, "addresses", MaxNewStandIns)
+		share.warned = true
+	}
+	return false
+}
+
+// warnFullLocked says once that a peer learned MaxLearned addresses
+func (s *Service) warnFullLocked(server *store.Server, peer *store.Peer, entry *learnedPeer) {
+	if !entry.full {
+		s.log.Warn("a peer learned too many addresses from its names: the new ones wait for others to expire",
+			"server", server.Name, "peer", peer.Name, "addresses", MaxLearned)
+		entry.full = true
+	}
 }
 
 // standInListLocked are the stand-in addresses and where they lead, sorted
@@ -263,7 +302,8 @@ func (s *Service) namePeerLocked(address netip.Addr) (*store.Server, *store.Peer
 		return nil, nil, nil, false
 	}
 	if server.Gated() {
-		if session, ok := s.openSessionOfLocked(peer.ID); !ok || session.PausedAt != 0 {
+		// open, not paused, and not past its end, which the next Tick would see
+		if session, ok := s.openSessionOfLocked(peer.ID); !ok || session.PausedAt != 0 || s.now().Unix() >= session.ExpiresAt {
 			return nil, nil, nil, false
 		}
 	}
@@ -338,6 +378,22 @@ func (s *Service) Learn(address netip.Addr, reply []byte, routes bool) []byte {
 	return reply
 }
 
+// internalName tells whether a name asked of DNS may open addresses inside the networks of a server: it's under one
+// of the internal domains of the settings, the ones the own DNS answers for. With none, every name may, as before
+// they were: whoever controls the DNS of a name in a rule can point it at any address of the networks.
+func internalName(domains []string, name string) bool {
+	if len(domains) == 0 {
+		return true
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	for _, domain := range domains {
+		if name == domain || strings.HasSuffix(name, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
 // learnMode is who asked for the addresses of a name, which tells what becomes of its internet addresses
 type learnMode int
 
@@ -380,6 +436,9 @@ func (s *Service) learnLocked(server *store.Server, peer *store.Peer, asked stri
 		entry = newLearnedPeer(server.Interface, peer4, peer6)
 		s.learned[peer.ID] = entry
 	}
+	// the name asked, not the aliases of the answer: an alias from an internal name is the own DNS's, one to it from
+	// another name isn't
+	internal := internalName(s.internalDomainsLocked(), asked)
 	now := s.now()
 	change := map[netip.Addr]netip.Addr{}
 	var added []network.Learned
@@ -395,8 +454,9 @@ func (s *Service) learnLocked(server *store.Server, peer *store.Peer, asked stri
 		}
 		switch {
 		case insideAny(netip.PrefixFrom(address, address.BitLen()), networks):
-			// of a version its tunnel carries
-			if !key.IsValid() {
+			// of a version its tunnel carries, for a name of the own DNS: left in the answer otherwise, closed, as a
+			// private address outside the networks
+			if !key.IsValid() || !internal {
 				continue
 			}
 		case internet && onInternet(address) && !s.opts.StandIns.Contains(address):
@@ -412,11 +472,23 @@ func (s *Service) learnLocked(server *store.Server, peer *store.Peer, asked stri
 				change[address] = netip.Addr{}
 				continue
 			}
+			if _, known := s.standInOf[address]; !known {
+				// a new stand-in address: not for a peer that couldn't learn it, nor past its share. Its device gets
+				// the address as it is, as when they're all taken
+				if len(entry.until) >= MaxLearned {
+					s.warnFullLocked(server, peer, entry)
+					continue
+				}
+				if !s.newStandInLocked(server, peer, now) {
+					continue
+				}
+			}
 			standIn, fresh, ok := s.standInLocked(address)
 			if !ok {
 				continue
 			}
 			if fresh {
+				s.standInShares[peer.ID].made++
 				created = append(created, network.StandIn{Address: standIn, Real: address})
 			}
 			learn = standIn
@@ -435,11 +507,7 @@ func (s *Service) learnLocked(server *store.Server, peer *store.Peer, asked stri
 					s.namesChanged = true
 				}
 			} else if len(entry.until) >= MaxLearned {
-				if !entry.full {
-					s.log.Warn("a peer learned too many addresses from its names: the new ones wait for others to expire",
-						"server", server.Name, "peer", peer.Name, "addresses", MaxLearned)
-					entry.full = true
-				}
+				s.warnFullLocked(server, peer, entry)
 				continue
 			} else {
 				entry.until[learnedAs] = until
@@ -578,6 +646,12 @@ func (s *Service) pruneLearnedLocked(now time.Time) {
 			}
 		}
 	}
+	// the shares of the peers that made none for StandInGrace
+	for id, share := range s.standInShares {
+		if now.Sub(share.since) >= StandInGrace {
+			delete(s.standInShares, id)
+		}
+	}
 	// the stand-in addresses that no peer may use any more, StandInGrace later
 	var gone []network.StandIn
 	for address, record := range s.standIns {
@@ -603,6 +677,8 @@ func (s *Service) forgetStandInsLocked() {
 	s.standIns = map[netip.Addr]*standIn{}
 	s.standInOf = map[netip.Addr]netip.Addr{}
 	s.standInsFull = false
+	// the ids can be of other peers
+	s.standInShares = map[int64]*standInShare{}
 	s.namesChanged = true
 }
 
@@ -637,19 +713,25 @@ func (s *Service) forgetLearnedLocked(server *store.Server, peer *store.Peer) {
 // taught it: a name no longer in its rules, or whose rules allow other ports now (its device asks again, or Authway
 // Server looks it up again, and learns it with the ports of now). An address that another name still opens with the
 // same ports stays, until that name's time is up, and so do the connections to it. An address saved by a version
-// that didn't keep its names goes. It returns what closed, for closeLearnedLocked once the configuration is applied.
-func (s *Service) forgetChangedNamesLocked(peer *store.Peer) []network.Learned {
+// that didn't keep its names goes. So does an address inside the networks of the server that only names outside the
+// internal domains opened, when the settings changed them. It returns what closed, for closeLearnedLocked once the
+// configuration is applied.
+func (s *Service) forgetChangedNamesLocked(server *store.Server, peer *store.Peer) []network.Learned {
 	entry := s.learned[peer.ID]
 	if entry == nil {
 		return nil
 	}
 	rules := names.Rules(peer.Access)
+	networks := parsePrefixes(server.Networks)
+	domains := s.internalDomainsLocked()
 	now := s.now()
 	closed := map[netip.Addr]bool{}
 	for learnedAs := range entry.until {
 		var latest time.Time
+		inside := insideAny(netip.PrefixFrom(learnedAs.address, learnedAs.address.BitLen()), networks)
 		for name, until := range entry.from[learnedAs] {
-			if now.Before(until) && slices.Contains(portsOfName(rules, name), learnedAs.ports) {
+			if now.Before(until) && slices.Contains(portsOfName(rules, name), learnedAs.ports) &&
+				(!inside || internalName(domains, name)) {
 				if until.After(latest) {
 					latest = until
 				}
@@ -701,6 +783,37 @@ func (s *Service) closeLearnedLocked(server *store.Server, peer *store.Peer, clo
 	}
 	if err != nil {
 		s.log.Warn("can't close the connections of a peer to the addresses of its names", "peer", peer.Name, "error", err)
+	}
+}
+
+// forgetExternalNamesLocked closes, when the internal domains of the settings changed, the addresses inside the
+// networks of a server that only names outside them opened, and the connections to them, for every peer
+func (s *Service) forgetExternalNamesLocked() {
+	type forgotten struct {
+		server *store.Server
+		peer   *store.Peer
+		closed []network.Learned
+	}
+	var list []forgotten
+	for id := range s.learned {
+		peer, err := s.db.Q().Peer(id)
+		if err != nil {
+			continue
+		}
+		server, err := s.db.Q().Server(peer.ServerID)
+		if err != nil {
+			continue
+		}
+		if closed := s.forgetChangedNamesLocked(server, peer); len(closed) > 0 {
+			list = append(list, forgotten{server, peer, closed})
+		}
+	}
+	if len(list) == 0 {
+		return
+	}
+	s.applyLocked()
+	for _, entry := range list {
+		s.closeLearnedLocked(entry.server, entry.peer, entry.closed)
 	}
 }
 

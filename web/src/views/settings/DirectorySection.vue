@@ -94,6 +94,10 @@ function message(field: string): string {
       return code === 'invalid' ? 'Paste one or more certificates in PEM format, each starting with -----BEGIN CERTIFICATE-----.' : ''
     case 'sync_minutes':
       return code === 'invalid' ? 'Enter 5 to 1440 minutes (a day).' : fieldMessage(code)
+    case 'bind_password':
+      return code === 'retype'
+        ? 'Type the password again. The saved one is only sent to the domain controllers, connection and CA certificate it was saved with.'
+        : fieldMessage(code)
   }
   return fieldMessage(code)
 }

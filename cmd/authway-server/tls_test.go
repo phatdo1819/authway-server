@@ -132,3 +132,73 @@ func TestCertificates(t *testing.T) {
 		t.Errorf("files left: %v", entries)
 	}
 }
+
+// A new self-signed pair that a stop interrupted is finished at the next start, from the files written next to the
+// pair; written in part, the pair of before stays. A pair of the administrator's is never touched.
+func TestInterruptedCertificate(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	// two pairs made by Authway Server: a, then b
+	files := func() (cert, key []byte) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "tls")
+		if _, _, err := loadCertificates(dir, nil, nil, clock.Now); err != nil {
+			t.Fatal(err)
+		}
+		cert, err1 := os.ReadFile(filepath.Join(dir, "cert.pem"))
+		key, err2 := os.ReadFile(filepath.Join(dir, "key.pem"))
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		return cert, key
+	}
+	certA, keyA := files()
+	certB, keyB := files()
+	serialOf := func(certPEM []byte) string {
+		block, _ := pem.Decode(certPEM)
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf.SerialNumber.String()
+	}
+	cases := []struct {
+		name  string
+		files map[string][]byte
+		want  []byte
+	}{
+		{"stopped between the renames of a renewal",
+			map[string][]byte{"key.pem": keyB, "cert.pem": certA, "cert.pem.new": certB}, certB},
+		{"stopped between the renames of the first start",
+			map[string][]byte{"key.pem": keyB, "cert.pem.new": certB}, certB},
+		{"stopped before the renames",
+			map[string][]byte{"key.pem": keyA, "cert.pem": certA, "key.pem.new": keyB, "cert.pem.new": certB}, certB},
+		{"stopped while writing",
+			map[string][]byte{"key.pem": keyA, "cert.pem": certA, "key.pem.new": keyB, "cert.pem.new": certB[:40]}, certA},
+		{"a new certificate that isn't of the key",
+			map[string][]byte{"key.pem": keyA, "cert.pem": certA, "cert.pem.new": certB}, certA},
+	}
+	for _, c := range cases {
+		dir := filepath.Join(t.TempDir(), "tls")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		certs, _, err := loadCertificates(dir, nil, nil, clock.Now)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := serving(t, certs).SerialNumber.String(); got != serialOf(c.want) {
+			t.Errorf("%s: serves %s, want %s", c.name, got, serialOf(c.want))
+		}
+		for _, name := range []string{"cert.pem.new", "key.pem.new"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				t.Errorf("%s: %s left", c.name, name)
+			}
+		}
+	}
+}

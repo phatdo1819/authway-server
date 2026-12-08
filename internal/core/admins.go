@@ -212,6 +212,36 @@ func (s *Service) Admin(id int64) (*store.Admin, error) {
 	return admin, notFound(err)
 }
 
+// adminAt reads an administrator with the generation of the configuration, in one lock: for a request that checks a
+// password or hashes one out of the lock, then checks with sameAdminLocked that nothing changed meanwhile.
+func (s *Service) adminAt(id int64) (*store.Admin, uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	admin, err := s.db.Q().Admin(id)
+	return admin, s.generation, notFound(err)
+}
+
+// sameAdminLocked checks, after a check of a password or a hash made out of the lock, that what they relied on still
+// holds: no backup was restored meanwhile (the id can be another administrator now), the administrator is still
+// enabled, with the same role and, with a passwordField, the password that was checked. It returns the
+// administrator of now.
+func (s *Service) sameAdminLocked(before *store.Admin, generation uint64, passwordField string) (*store.Admin, error) {
+	if s.generation != generation {
+		return nil, ErrStale
+	}
+	admin, err := s.db.Q().Admin(before.ID)
+	if err != nil || admin.Disabled {
+		return nil, ErrNotFound
+	}
+	if admin.Role != before.Role {
+		return nil, &RefusedError{Code: "not_allowed"}
+	}
+	if passwordField != "" && admin.PasswordHash != before.PasswordHash {
+		return nil, &ValidationError{Fields: map[string]string{passwordField: "wrong"}}
+	}
+	return admin, nil
+}
+
 // AdminAccess returns an administrator who can use the web UI, with what it must do first ("" when nothing):
 // ErrNotFound when it's deleted or disabled. The web UI asks at every request, so a change applies at once.
 func (s *Service) AdminAccess(id int64) (*store.Admin, string, error) {
@@ -298,15 +328,18 @@ func (s *Service) CreateAdmin(by Actor, input AdminInput) (*AdminView, error) {
 	if err := c.err(); err != nil {
 		return nil, err
 	}
+	actor, generation, err := s.adminAt(by.ID)
+	if err != nil {
+		return nil, err
+	}
 	hash, err := hashShared(input.Password)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	actor, err := s.db.Q().Admin(by.ID)
-	if err != nil {
-		return nil, notFound(err)
+	if actor, err = s.sameAdminLocked(actor, generation, ""); err != nil {
+		return nil, err
 	}
 	if _, err := s.db.Q().AdminByName(username); err == nil {
 		return nil, &ValidationError{Fields: map[string]string{"username": "taken"}}
@@ -430,6 +463,10 @@ func (s *Service) ResetAdminPassword(by Actor, id int64, password string) error 
 	if by.ID == id {
 		return &RefusedError{Code: "own_account"}
 	}
+	actor, generation, err := s.adminAt(by.ID)
+	if err != nil {
+		return err
+	}
 	admin, err := s.Admin(id)
 	if err != nil {
 		return err
@@ -443,9 +480,8 @@ func (s *Service) ResetAdminPassword(by Actor, id int64, password string) error 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	actor, err := s.db.Q().Admin(by.ID)
-	if err != nil {
-		return notFound(err)
+	if actor, err = s.sameAdminLocked(actor, generation, ""); err != nil {
+		return err
 	}
 	if err := s.db.Q().SetAdminPassword(id, hash, true, s.now().Unix()); err != nil {
 		return notFound(err)
@@ -482,7 +518,7 @@ func (s *Service) RemoveAdminTOTP(by Actor, id int64) error {
 // ChangeAdminPassword changes the password of the administrator logged in, who gives the current one.
 func (s *Service) ChangeAdminPassword(by Actor, current, password string) error {
 	id := by.ID
-	admin, err := s.Admin(id)
+	admin, generation, err := s.adminAt(id)
 	if err != nil {
 		return err
 	}
@@ -504,6 +540,9 @@ func (s *Service) ChangeAdminPassword(by Actor, current, password string) error 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.sameAdminLocked(admin, generation, "current"); err != nil {
+		return err
+	}
 	if err := s.db.Q().SetAdminPassword(id, hash, false, s.now().Unix()); err != nil {
 		return notFound(err)
 	}
@@ -517,7 +556,7 @@ func (s *Service) ChangeAdminPassword(by Actor, current, password string) error 
 // session left open alone can't put another authenticator on the account and lock its owner out. The secret is
 // saved when the first code is right: until then the current authenticator, if any, keeps working.
 func (s *Service) StartAdminTOTP(id int64, password string) (*TOTPSetup, error) {
-	admin, err := s.Admin(id)
+	admin, generation, err := s.adminAt(id)
 	if err != nil {
 		return nil, err
 	}
@@ -526,6 +565,9 @@ func (s *Service) StartAdminTOTP(id int64, password string) (*TOTPSetup, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.sameAdminLocked(admin, generation, "password"); err != nil {
+		return nil, err
+	}
 	pending := pendingSecret{secret: totp.NewSecret(), at: s.now()}
 	s.pendingTOTP[id] = pending
 	return &TOTPSetup{Secret: pending.secret, URI: totp.URI(Issuer+" Server", admin.Username, pending.secret)}, nil
@@ -566,7 +608,7 @@ func (s *Service) ConfirmAdminTOTP(by Actor, code string) error {
 // the settings ask one of every administrator.
 func (s *Service) RemoveOwnAdminTOTP(by Actor, password string) error {
 	id := by.ID
-	admin, err := s.Admin(id)
+	admin, generation, err := s.adminAt(id)
 	if err != nil {
 		return err
 	}
@@ -575,6 +617,9 @@ func (s *Service) RemoveOwnAdminTOTP(by Actor, password string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.sameAdminLocked(admin, generation, "password"); err != nil {
+		return err
+	}
 	if s.requireAdminMFALocked() {
 		return &RefusedError{Code: "mfa_required"}
 	}

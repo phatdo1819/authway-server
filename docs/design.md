@@ -53,7 +53,8 @@ The rules, for each server:
 
 - `input`: from the tunnels, only ping of the server and the login page on its addresses; the ports of the login
   page, of the redirect and of the DNS answers are dropped from every other interface, also when no server redirects.
-- `forward`: for a server with login, a packet from or to a peer whose address isn't in the set `<wg>_sessions`
+- `forward`: first `ct state invalid drop`: a packet the connection tracking can't place has no direction, and would
+  pass the rules that look at it. For a server with login, a packet from or to a peer whose address isn't in the set `<wg>_sessions`
   (IPv4) or `<wg>_sessions6` (IPv6) is dropped. Both sets exist on every server with login, with an IPv6 network or
   not. Then every packet of a peer goes through the chain of its server, the packets of the connections already
   open too: the peers in `<wg>_route_all` reach everything but the other tunnels, the others only the networks of their
@@ -69,8 +70,9 @@ The rules, for each server:
   each server and IP version) goes to the port 8153 of the server and TCP 80 to 8180. The first answers every A query
   with the IPv4 address of the server, every AAAA query with its IPv6 address (no record without an IPv6 network) and
   the other types with no record; the second answers every request with a redirect to the login page, at the IPv4
-  address. Nothing is forwarded. At login, `conntrack -D` forgets the redirected flows of both addresses of the peer,
-  so its next query reaches the real DNS server at once.
+  address. Nothing is forwarded. Both answer 20 requests a second for each peer, 200 at once, together: each one
+  reads its peer under the lock of the service (by its address, `PeerByAddress`). At login, `conntrack -D` forgets
+  the redirected flows of both addresses of the peer, so its next query reaches the real DNS server at once.
 
 IPv6 has the same rules as IPv4, line for line (`ip6 saddr`, `ip6 daddr`, `icmpv6`), on the servers with an IPv6
 network; see [IPv6](#ipv6).
@@ -194,10 +196,13 @@ nothing else.
   for each route the bridge, whether it's routed, whether the connections from the networks pass, an error, and the
   address of the host towards the network, the next hop for the router: the source of the route of the host there;
   for IPv6 a stable address of that interface, in the network if it has one, since the source is often a temporary
-  address. A report older than 30 seconds means the helper is stopped.
+  address. A report older than 30 seconds means the helper is stopped. Its `ip` and `nft` commands are killed after
+  20 seconds (`commandTimeout`): one that hangs would hold every pass.
 - **A pass**: the bridge of the container is the interface of `ip route get` to its address, without a gateway, of
   kind `bridge`. A tunnel is refused when it's `/0`, holds the address of the container, overlaps a network of an
-  address or a link route of the host, or has an exact route there that isn't of the helper. The routes are
+  address or a link route of the host, has an exact route there that isn't of the helper, or overlaps another of its
+  routes but the default one, unless the helper's `AUTHWAY_ROUTE_ALLOW` holds the tunnel: the more specific route wins,
+  so a container taken over could take a part of the host's traffic to a network behind a router. The routes are
   `ip route replace <tunnel> via <container> dev <bridge> proto 77`: the protocol tells them apart, and only those on
   the bridges of the container are taken away when not wanted, so another project on the same host keeps its own. For
   `inbound`, `insert rule ip filter DOCKER-USER oifname "<bridge>" ip daddr <tunnel> counter accept comment
@@ -387,6 +392,14 @@ servers. Two options of a server open more:
   other one, so the answers pass and new connections from there don't. For the other way, the other server lists
   this one. A disabled or deleted server is reached by nobody; deleting a server takes it out of the lists.
 
+A peer with access rules starts connections only to the peers its rules list: an address or network inside the VPN
+network of any server (IPv4 or IPv6), with ports or not (`network.Peer.ToPeers`, `peerToPeers`). Where a server has
+either option, its chain begins with `oifname "wg*" ct direction original ip saddr { <peers with rules> } jump
+<wg>_peers`, before the options; `<wg>_peers` has `ip saddr <peer> ip daddr { <its rules to peers> } return` (and a
+rule of its own for each rule with ports), then `drop`. What `return`s goes on to the options, as for any peer. Only
+the direction it starts: the answers to connections that other peers start to it don't go there. Its configuration
+file doesn't change, it routes the tunnels anyway, and the networks of the server don't depend on these rules.
+
 With a login, the gate comes first: both peers must be logged in. The configuration file of a peer that doesn't send
 all its traffic through the tunnel routes, after the networks of its server, the tunnel networks of the servers
 linked to it, the ones it reaches and the ones that reach it: the answers come back through the tunnel too. The
@@ -460,13 +473,22 @@ DNS answers of the peer:
 - **The resolver** (`internal/portal/resolver.go`) sends each query on to the DNS servers of the server (the server's
   own addresses left out), or the ones of `/etc/resolv.conf` when it has none, over the protocol it came with, 3
   seconds each, and answers `SERVFAIL` when none answers. 100 queries a second for each peer, 300 at once, 256 under
-  way in all. It answers only an enabled, unblocked peer with names, logged in on a server with a login.
+  way in all and 32 of one peer (`turns`): the queries of a peer that waits for a DNS server that doesn't answer
+  don't hold those of the others. A query over TCP takes its turn only while it's answered, and a peer has 8 TCP
+  connections open at most, 1,024 in all: idle connections hold no turn. It answers only an enabled, unblocked peer
+  with names, logged in on a server with a login.
 - **Learning** (`core.Learn`, before the answer goes back, so the device connects at once): for a question that
   matches a rule of the peer, the A and AAAA records of the name, through the CNAME chain of the answer, inside the
   networks of the server and of a version its tunnel carries. Each one stays for the shortest time to live on its way,
   plus `LearnedMargin` (10 minutes), a day at most; a new answer extends it. 1024 addresses per peer at most. They're
   kept in memory, written in each ruleset, and added (`add element`) or removed at the `Tick` after they expire
-  (`delete element`) between two.
+  (`delete element`) between two. With internal domains in the settings (meta `internal_domains`, a JSON list, in
+  the backups too; at most 32), only a question under one of them opens addresses inside the networks
+  (`internalName`, on the name asked, not the aliases of the answer): the own DNS answers for those, while whoever
+  controls another name could point it at any address there. Such an address stays in the answer, closed. A change
+  of the list forgets, for every peer, the addresses inside the networks that only names outside it opened, and
+  closes the connections to them (`forgetExternalNamesLocked`). Without the list, every name opens them, and the
+  System check `internal_domains` warns while an enabled peer of a server with networks has names.
 - **Exact names looked up by Authway Server** (`core/lookups.go`): `files.corp.lan`, not `*.corp.lan`, whose names it
   can't list. For the peers the resolver answers, every 30 seconds (`LookupInterval`) and at once after a login, a
   resumed session or an apply, it asks the DNS servers of their server for each exact name due, A and, for a server
@@ -500,7 +522,11 @@ DNS answers of the peer:
   FNV-1a hash of the address picks it, or the next free one after it (never .0 or .255), so a restart gives the same
   ones unless another address took one first. It keeps its internet address `StandInGrace` (a day) after the last
   peer that could use it, so a device that keeps an answer too long still reaches the same site. When they're all
-  taken, the new internet addresses go to the device as they are, with a warning. The VPN network and the networks of
+  taken, the new internet addresses go to the device as they are, with a warning. So that one peer can't take them
+  all, a new stand-in address is made only for a peer that can still learn it (fewer than `MaxLearned`), and the
+  names of a peer make `MaxNewStandIns` (2,048) new ones a day at most (`standInShares`, by peer, starting again a
+  day after its first one; in memory, forgotten at a restore): past it, its device gets the new internet addresses
+  as they are, with a warning, and those that have a stand-in address already keep it. The VPN network and the networks of
   a server can't overlap them (`overlaps_stand_ins`); a server whose networks already do (the setting changed) gets
   none, with a warning at start.
 - **The Authway app** routes the internet addresses of the names itself, with their real addresses. The file of a
@@ -624,7 +650,10 @@ change of the login of the server during the check of the password (a code asked
 The members of one Active Directory group can be VPN users (`internal/core/directory.go`); the guide is
 [Active Directory](active-directory.md). The settings are JSON in the meta table (`directory`), with the password of
 the service account, which the API never answers: `GET /api/directory` has `bind_password_set` instead, and a `PUT`
-with an empty password keeps the one saved. Only an Administrator reads or changes them, tests them
+or a test with an empty password uses the one saved, only where it was saved for (`sameTarget`): some of the same
+domain controllers, the same connection and CA certificates. Otherwise `bind_password` is `retype`: a session alone
+could have the password sent to a server of its choice. The CA certificates given are the only ones trusted for the
+domain controllers (`CAPool`), not with the public ones of the system. Only an Administrator reads or changes them, tests them
 (`POST /api/directory/test`, the values of the form, nothing changes) or syncs at once (`POST /api/directory/sync`,
 with `{"disable": n}` to confirm a sync that held users).
 
@@ -634,7 +663,9 @@ username, full name and state follow the account: `PUT /api/users/{id}` refuses 
 
 **The sync** runs every `sync_minutes` (15 by default, 5 to 1440), its first one 10 seconds after the start and at
 once when the settings turn it on, one at a time, the LDAP calls out of the lock. It reads the group with
-`(memberOf:1.2.840.113556.1.4.1941:=<group>)`, the members of nested groups too, in pages of 500, at most 10,000. By
+`(memberOf:1.2.840.113556.1.4.1941:=<group>)`, the members of nested groups too, in pages of 500, at most 10,000:
+the pages are read one by one (`searchPages`), and the one that goes past 10,000 is the last, so a group far too big
+isn't read whole at every sync. By
 `objectGUID`: a new member is added (`user_added`, by `directory sync`); a renamed account, a new display name, an
 account disabled (`userAccountControl` bit 2) or expired (`accountExpires`) or enabled again changes its user
 (`user_changed`); a user whose account is no longer in the group is disabled. A user disabled ends its sessions. An
@@ -901,7 +932,11 @@ id of the backup can be another peer or user. A login whose password was checked
 configuration is applied, and every session of the web UI ends: the administrators are the ones of the backup, maybe
 with other ids. Each session keeps the generation of the configuration at its login (the count of the restores), and
 the check of every request compares it in the same lock as the read of the administrator: a request of a session
-opened before the restore never runs as the administrator that has its id now.
+opened before the restore never runs as the administrator that has its id now. A request that checks or hashes a
+password out of the lock (a change of a password or an authenticator, a backup, a restore, a new administrator, a
+user's new password) reads the generation with the administrator first and checks both again once it has the lock
+(`sameAdminLocked`): a restore meanwhile ends it as an old session (401), a password changed meanwhile is a wrong
+one, and a role changed or an account disabled meanwhile refuses it.
 
 ## The secrets in the database
 
@@ -912,7 +947,11 @@ bytes in base64 in `.env` (`install.sh` makes it once), apart from the data fold
 once and takes it out of its environment, like `AUTHWAY_ADMIN_PASSWORD`: the commands it starts don't get it. That
 doesn't hide it from `docker inspect`, nor from `/proc/1/environ`, which keeps the environment the process started
 with: `AUTHWAY_SECRETS_KEY_FILE` names a file with the key instead, a Docker secret say (read up to 4 KiB; both set,
-or a file without a key, stop the start).
+or a file without a key, stop the start). `install.sh` makes a new key that way: the file `secrets-key` in the install
+folder (umask 077, written next to it then renamed), `compose.secrets.yaml` added to `COMPOSE_FILE`, which mounts it
+as the secret `/run/secrets/authway_secrets_key`. Root owns the file, so the container, root without capabilities,
+reads it. An install with `AUTHWAY_SECRETS_KEY` in `.env` keeps it. The copy of a new source over the install keeps
+`secrets-key`, and `.dockerignore` and `.gitignore` leave it out.
 
 - **The encryption**: AES-256-GCM with a key derived from the one given (HKDF-SHA256), a random nonce for each
   value, and the name of the column (`peers.private_key`, `meta.directory`) as additional data: a value moved to

@@ -281,10 +281,16 @@ func hostRoutes(args []string) int {
 	health := flags.Bool("health", false, "only tell whether the helper works, for the health check of its container")
 	logLevel := flags.String("log-level", env("AUTHWAY_LOG_LEVEL", "info"), "debug, info, warn or error (AUTHWAY_LOG_LEVEL)")
 	publicText := flags.String("public", env("AUTHWAY_ROUTE_PUBLIC", ""), "the public tunnel networks to route too, IPv4 or global IPv6, separated by commas: without them, only the private IPv4 and the unique local IPv6 ones (AUTHWAY_ROUTE_PUBLIC)")
+	allowText := flags.String("allow", env("AUTHWAY_ROUTE_ALLOW", ""), "the tunnel networks to route even inside or over a route of the host to another network, separated by commas (AUTHWAY_ROUTE_ALLOW)")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return 2
 	}
 	public, err := parsePrefixes("-public", *publicText)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	allow, err := parsePrefixes("-allow", *allowText)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -310,7 +316,7 @@ func hostRoutes(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	helper := hostroute.NewHelper(*dir, hostroute.System{}, log)
-	helper.Public = public
+	helper.Public, helper.Allow = public, allow
 	helper.Run(ctx)
 	return 0
 }

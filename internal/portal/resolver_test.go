@@ -2,11 +2,15 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,9 +100,17 @@ func query(t *testing.T, name string) []byte {
 	return data
 }
 
-// The DNS server of the peers with names: their queries go to the DNS servers of their server, over UDP and TCP, and
-// the addresses of their names open before the answer comes back, the stand-in addresses of the internet ones in it.
-func TestResolver(t *testing.T) {
+// resolverTest is the DNS server of the peers with names, on 127.0.0.1, for a peer with names whose queries come from
+// this computer
+type resolverTest struct {
+	pages    *Portal
+	fake     *network.Fake
+	address  netip.Addr
+	udp, tcp string
+}
+
+func startResolver(t *testing.T) resolverTest {
+	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +150,14 @@ func TestResolver(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go pages.serveResolver(ctx, packets, listener)
+	return resolverTest{pages: pages, fake: fake, address: address, udp: packets.LocalAddr().String(), tcp: listener.Addr().String()}
+}
 
+// The DNS server of the peers with names: their queries go to the DNS servers of their server, over UDP and TCP, and
+// the addresses of their names open before the answer comes back, the stand-in addresses of the internet ones in it.
+func TestResolver(t *testing.T) {
+	r := startResolver(t)
+	fake, address := r.fake, r.address
 	files := netip.MustParseAddr("192.168.1.20")
 	read := func(reply []byte) []dnsmessage.Resource {
 		t.Helper()
@@ -150,7 +169,7 @@ func TestResolver(t *testing.T) {
 	}
 
 	// UDP
-	conn, err := net.Dial("udp", packets.LocalAddr().String())
+	conn, err := net.Dial("udp", r.udp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +188,7 @@ func TestResolver(t *testing.T) {
 	}
 
 	// TCP, another name of the server: answered, nothing learned
-	stream, err := net.Dial("tcp", listener.Addr().String())
+	stream, err := net.Dial("tcp", r.tcp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +251,7 @@ func TestResolver(t *testing.T) {
 		t.Errorf("asked by the app: %+v, routes %+v", answers, routes)
 	}
 	// a reply sent to it isn't a query
-	if reply := pages.resolve(ctx, address, sentReply(t), false); reply != nil {
+	if reply := r.pages.resolve(context.Background(), address, sentReply(t), false); reply != nil {
 		t.Errorf("a reply answered: %x", reply)
 	}
 }
@@ -242,4 +261,75 @@ func sentReply(t *testing.T) []byte {
 	data := query(t, "files.corp.lan.")
 	data[2] |= 0x80
 	return data
+}
+
+// A peer with names that opens many TCP connections and sends nothing holds no turn of the queries: the queries of
+// the others are still answered. It keeps maxTCPPerPeer connections open at most.
+func TestResolverIdleConnections(t *testing.T) {
+	r := startResolver(t)
+	var conns []net.Conn
+	t.Cleanup(func() {
+		for _, conn := range conns {
+			conn.Close()
+		}
+	})
+	for range maxResolving + 20 {
+		conn, err := net.Dial("tcp", r.tcp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+	}
+	// the server closes the ones past the share of the peer at once; the others wait for a query, for
+	// resolverTCPTimeout
+	var open atomic.Int32
+	var wait sync.WaitGroup
+	deadline := time.Now().Add(time.Second)
+	for _, conn := range conns {
+		wait.Go(func() {
+			conn.SetReadDeadline(deadline)
+			if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+				open.Add(1)
+			}
+		})
+	}
+	wait.Wait()
+	if open.Load() != maxTCPPerPeer {
+		t.Errorf("connections kept open: %d", open.Load())
+	}
+	// while they wait
+	conn, err := net.Dial("udp", r.udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(query(t, "files.corp.lan.")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1500)); err != nil {
+		t.Errorf("a query over UDP while the connections wait: %v", err)
+	}
+}
+
+// turns: all of them, and a share for each peer
+func TestTurns(t *testing.T) {
+	turns := newTurns(3, 2)
+	a, b, c := netip.MustParseAddr("10.8.0.2"), netip.MustParseAddr("10.8.0.3"), netip.MustParseAddr("10.8.0.4")
+	if !turns.take(a) || !turns.take(a) || turns.take(a) {
+		t.Fatal("the share of a peer")
+	}
+	if !turns.take(b) || turns.take(c) {
+		t.Fatal("all of them")
+	}
+	turns.give(a)
+	if !turns.take(c) {
+		t.Fatal("a turn given back")
+	}
+	turns.give(a)
+	turns.give(b)
+	turns.give(c)
+	if turns.total != 0 || len(turns.byPeer) != 0 {
+		t.Errorf("after: %d %v", turns.total, turns.byPeer)
+	}
 }

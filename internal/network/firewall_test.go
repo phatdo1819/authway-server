@@ -155,6 +155,67 @@ func TestPeerTraffic(t *testing.T) {
 	order(rules, `oifname "wg0" ip daddr != @wg0_sessions drop`, `iifname "wg0" jump wg0_forward`, "chain wg0_forward")
 }
 
+// A peer with access rules starts connections to other peers only as its rules allow: the addresses of peers in its
+// rules, with their ports, then the traffic between peers of its server decides as for any peer. Its answers to the
+// connections of the others aren't checked. Without traffic between peers, nothing changes.
+func TestAccessRulesToPeers(t *testing.T) {
+	limited := Peer{Address: netip.MustParseAddr("10.8.0.2"), Address6: netip.MustParseAddr("fd00:1::2"),
+		Access: []netip.Prefix{netip.MustParsePrefix("192.168.1.10/32")},
+		ToPeers: []PortAccess{
+			{Prefix: netip.MustParsePrefix("10.8.0.5/32")},
+			{Prefix: netip.MustParsePrefix("10.8.1.0/24"), Ports: Ports{TCP: []PortRange{{From: 22, To: 22}}}},
+			{Prefix: netip.MustParsePrefix("fd00:1::5/128")},
+		}}
+	// rules, but none to peers
+	closed := Peer{Address: netip.MustParseAddr("10.8.0.3"), Address6: netip.MustParseAddr("fd00:1::3"),
+		Access: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}
+	open := Peer{Address: netip.MustParseAddr("10.8.0.4"), Address6: netip.MustParseAddr("fd00:1::4")}
+	state := State{LoginPort: 8181, Servers: []Server{
+		{Interface: "wg0", Address: netip.MustParsePrefix("10.8.0.1/24"), Address6: netip.MustParsePrefix("fd00:1::1/64"),
+			Networks: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, ClientToClient: true, Reaches: []string{"wg1"},
+			Peers: []Peer{limited, closed, open}},
+		{Interface: "wg1", Address: netip.MustParsePrefix("10.8.1.1/24")},
+	}}
+	rules := Ruleset(state)
+	chain := func(name string) string {
+		start := strings.Index(rules, "chain "+name+" {")
+		if start < 0 {
+			t.Fatalf("no chain %s:\n%s", name, rules)
+		}
+		end := strings.Index(rules[start:], "\n\t}")
+		return rules[start : start+end]
+	}
+	forward := chain("wg0_forward")
+	jump := `oifname "wg*" ct direction original ip saddr { 10.8.0.2, 10.8.0.3 } jump wg0_peers`
+	jump6 := `oifname "wg*" ct direction original ip6 saddr { fd00:1::2, fd00:1::3 } jump wg0_peers`
+	for _, line := range []string{jump, jump6} {
+		at, accept := strings.Index(forward, line), strings.Index(forward, `oifname "wg0" accept`)
+		if at < 0 || accept < 0 || at > accept {
+			t.Errorf("%q not before the traffic between peers in:\n%s", line, forward)
+		}
+	}
+	want := strings.Join([]string{
+		"chain wg0_peers {",
+		"\t\tip saddr 10.8.0.2 ip daddr 10.8.1.0/24 tcp dport 22 return",
+		"\t\tip saddr 10.8.0.2 ip daddr { 10.8.0.5/32 } return",
+		"\t\tip6 saddr fd00:1::2 ip6 daddr { fd00:1::5/128 } return",
+		"\t\tdrop",
+	}, "\n")
+	if got := chain("wg0_peers"); got != want {
+		t.Errorf("chain:\n%s\nwant:\n%s", got, want)
+	}
+	// a packet the connection tracking can't place has no direction, so it would skip the jump: dropped first
+	top := "chain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t\tct state invalid drop\n"
+	if forward := chain("forward"); !strings.HasPrefix(forward, top) {
+		t.Errorf("forward:\n%s", forward)
+	}
+	// no traffic between peers: the tunnels are dropped anyway
+	state.Servers[0].ClientToClient, state.Servers[0].Reaches = false, nil
+	if rules := Ruleset(state); strings.Contains(rules, "wg0_peers") {
+		t.Errorf("without traffic between peers:\n%s", rules)
+	}
+}
+
 // a routed server keeps the addresses of its peers towards its networks, and the internet of its peers still goes
 // out translated; with Inbound its networks start connections to its peers, logged in, and nothing else does
 func TestRouted(t *testing.T) {

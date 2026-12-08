@@ -552,6 +552,10 @@ func (s *Service) DeviceKey(address netip.Addr, host string, request DeviceKeyRe
 	if peer.Blocked {
 		return fail(403, "blocked")
 	}
+	// WireGuard of now, as the status reads it: a session paused since the last check, by another public IP, gives
+	// no key, and the event has the IP of now
+	s.freshStatsLocked()
+	s.followLocked(s.stats, peer.ID)
 	now := s.now()
 	session, ok := s.openSessionOfLocked(peer.ID)
 	if !ok || session.PausedAt != 0 || now.Unix() >= session.ExpiresAt {

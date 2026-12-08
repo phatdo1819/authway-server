@@ -298,11 +298,11 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 	if secrets := state.Secrets; secrets != nil {
 		if secrets.Encrypted {
 			add("secrets", CheckOK, "The secrets in the database are encrypted",
-				"With the key in AUTHWAY_SECRETS_KEY. Keep a copy of the key away from this host: without it, this database can't be used. An encrypted backup restores without it.")
+				"With the key in secrets-key next to compose.yaml, or AUTHWAY_SECRETS_KEY in .env. Keep a copy of the key away from this host: without it, this database can't be used. An encrypted backup restores without it.")
 		} else {
 			add("secrets", CheckWarning, "The secrets in the database aren't encrypted",
 				"The private keys of the servers and peers, the secrets of the authenticators and the password of the Active Directory service account are stored as they are. "+
-					"Set AUTHWAY_SECRETS_KEY in .env, as install.sh does, then run docker compose up -d.")
+					"Run install.sh again, which makes a key, or set one yourself (docs/good-to-know.md), then run docker compose up -d.")
 		}
 		if copies := secrets.PlainCopies; len(copies) > 0 {
 			listed := strings.Join(copies, ", ")
@@ -312,6 +312,27 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 			add("secrets_copies", CheckWarning, "Copies of the database aren't encrypted",
 				"In the data folder: "+listed+". They were made before the encryption, and keep the secrets as they were. "+
 					"Delete them once you won't go back to the version of before: install.sh --rollback needs the newest pre-upgrade copy.")
+		}
+	}
+
+	if names := state.Names; names != nil {
+		if len(names.InternalDomains) == 0 {
+			have := " have"
+			if names.Peers == 1 {
+				have = " has"
+			}
+			add("internal_domains", CheckWarning, "Any name in an access rule can open your networks",
+				english.Count(names.Peers, "peer")+have+" names in their access rules, and no internal domains are set. "+
+					"Whoever controls the DNS of such a name, *.example.com say, can point it at an address of your networks and open it for the peer. "+
+					"List the domains of your own DNS in Settings › General › Internal domains: other names then only reach the internet.")
+		} else {
+			listed := strings.Join(names.InternalDomains, ", ")
+			if len(names.InternalDomains) > maxListed {
+				listed = strings.Join(names.InternalDomains[:maxListed], ", ") + " and " +
+					english.Number(len(names.InternalDomains)-maxListed) + " more"
+			}
+			add("internal_domains", CheckOK, "Only internal names open your networks",
+				"Names under "+listed+". Other names in access rules only reach the internet.")
 		}
 	}
 

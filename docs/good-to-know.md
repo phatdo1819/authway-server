@@ -65,12 +65,13 @@
 - **The data** is in `./data`: the database `authway.db` and the certificate, with the users, the devices and the
   history. Keep the folder private, and its copies too: a backup of the host, or a snapshot of its virtual machine,
   holds the same.
-- **The secrets in the database** are encrypted with the key `AUTHWAY_SECRETS_KEY` in `.env`, apart from the data
-  folder: the private keys of the servers and of the peers, their preshared keys, the secrets of the authenticators
-  and the password of the Active Directory service account. A copy of the data folder without the key gives none of
-  them. `install.sh` makes the key once; by hand, add `AUTHWAY_SECRETS_KEY=` and the output of
-  `head -c 32 /dev/urandom | base64` to `.env`, then run `docker compose up -d`. Authway Server encrypts the secrets
-  as it starts, and from then on it starts only with that key:
+- **The secrets in the database** are encrypted with a key kept apart from the data folder: the private keys of the
+  servers and of the peers, their preshared keys, the secrets of the authenticators and the password of the Active
+  Directory service account. A copy of the data folder without the key gives none of them. `install.sh` makes the key
+  once, in the file `secrets-key` next to compose.yaml, which only root reads (an install made before keeps it in
+  `.env`, see below); by hand, add `AUTHWAY_SECRETS_KEY=` and the output of `head -c 32 /dev/urandom | base64` to
+  `.env`, then run `docker compose up -d`. Authway Server encrypts the secrets as it starts, and from then on it starts
+  only with that key:
   - **Keep a copy of the key** away from this host, with the passphrase of your backups for example. Without it the
     database can't be used; an encrypted backup restores without it, on this host or a new one.
   - **Copies made before the encryption** keep the secrets unencrypted: the `data/pre-upgrade-<date>` copies of
@@ -78,27 +79,23 @@
     to the version of before.
   - **Without a key**, Authway Server keeps the secrets unencrypted, as earlier versions did, and the System page
     warns.
-  - **The key as a file** instead: an environment variable shows in `docker inspect`, and in `/proc/1/environ` of
-    the container even after Authway Server takes it out of its own environment. To avoid that, put the key in a
-    file only root reads, next to compose.yaml, take `AUTHWAY_SECRETS_KEY` out of `.env`, and give the file as a
-    Docker secret in `compose.override.yaml` (list it in `COMPOSE_FILE` when `.env` has one):
+  - **The key as a file**, as `install.sh` does: an environment variable shows in `docker inspect`, and in
+    `/proc/1/environ` of the container even after Authway Server takes it out of its own environment. The file
+    `secrets-key` goes to the container as a Docker secret, by `compose.secrets.yaml`, which `COMPOSE_FILE` in `.env`
+    lists. To move a key that's in `.env` there, in the install folder:
 
-    ```yaml
-    services:
-      authway-server:
-        environment:
-          AUTHWAY_SECRETS_KEY_FILE: /run/secrets/authway_secrets_key
-        secrets: [authway_secrets_key]
-    secrets:
-      authway_secrets_key:
-        file: ./secrets-key
+    ```sh
+    sudo sh -c 'umask 077; sed -n "s/^AUTHWAY_SECRETS_KEY=//p" .env > secrets-key'
+    sudo sed -i '/^AUTHWAY_SECRETS_KEY=/d' .env
+    sudo sed -i 's/^COMPOSE_FILE=.*/&:compose.secrets.yaml/' .env   # or add COMPOSE_FILE=compose.yaml:compose.secrets.yaml
+    sudo docker compose up -d
     ```
 
     Setting both `AUTHWAY_SECRETS_KEY` and `AUTHWAY_SECRETS_KEY_FILE` stops the start, and so does a file without a
     key: an empty one would leave the secrets unencrypted without a word. The `reset-admin-*` commands read the key
-    the same way.
-  - **A lost key**: put it back from a copy of `.env`. Without one, start Authway Server with an empty data folder
-    and restore an encrypted backup: a new key doesn't open a database encrypted with another one.
+    the same way. `install.sh` keeps `secrets-key` at each upgrade, and never puts it in the image.
+  - **A lost key**: put it back from a copy of `secrets-key` or `.env`. Without one, start Authway Server with an
+    empty data folder and restore an encrypted backup: a new key doesn't open a database encrypted with another one.
 - **Backups**: **Settings > Backup and restore** downloads the whole configuration (servers and their keys, peers,
   users with their passwords and authenticators, the devices enrolled, administrators, settings) in a file encrypted
   with a passphrase that you choose, at least 12 characters. Keep the passphrase apart from the file: without it nobody can restore
@@ -143,7 +140,11 @@
   still asks the DNS servers of the server, wherever they are, on port 53 only; its configuration file routes its
   networks and those DNS servers. When the form says the file changes, the Authway app (0.4.0 or later) takes the new
   settings by itself at its next login; for the WireGuard apps, download the file again. The server can't drop a
-  network that a peer still reaches part of: change the peer first. The traffic between peers doesn't depend on them.
+  network that a peer still reaches part of: change the peer first.
+- **Access rules and the traffic between peers**: where a server lets its peers reach each other or the peers of
+  other servers, a peer with access rules starts connections only to the peers whose VPN addresses its rules list,
+  such as `10.8.0.5`, or `10.8.0.0/24` for all of them, with ports if you want. Without such a rule it reaches no
+  other peer. The other peers still reach it, as the traffic between peers allows, and it answers them.
 - **Ports in the access rules**: each rule of the peer's form has three columns: the address, network or name, the
   traffic (**All traffic**, **TCP**, **UDP**, **TCP and UDP**, or **Ping (ICMP)**), and the ports: one such as `3389`,
   several such as `80, 443`, or a range such as `8000-8090`, up to 32 in a rule. Empty ports are all the ports of that
@@ -162,6 +163,14 @@
   open. A name that changed works again at the device's next DNS answer, at once for an exact name inside your
   networks, which Authway Server looks up itself. A private address outside the server's networks doesn't go
   through the VPN: add its network to the server.
+- **Internal domains** (**Settings > General > Names in access rules**): whoever controls the DNS of a name in a
+  rule decides which addresses it gives. Someone who can add a name under `*.partner.com`, or the contractor whose own
+  domain is in their rules, could point it at an address of your networks and reach it. List the domains of your own
+  DNS there, such as `corp.lan` and `corp.example.com` (each covers every name under it): only names under them then
+  open addresses inside the servers' networks, and other names only reach the internet. Changing the list closes at
+  once what other names had opened. Empty, every name can open them, and the System page warns while peers have
+  names. A wildcard under your own domain is still only as safe as who can add names there: in Active Directory,
+  any domain user can by default.
 - **Exact names are looked up by Authway Server too**: for `files.corp.lan`, but not `*.corp.lan`, Authway Server asks
   the DNS servers itself while the peer is logged in (always, on a server without a login), and keeps the addresses
   inside your networks open. A device that kept an older answer, or that uses DNS over HTTPS as some browsers do,

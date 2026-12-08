@@ -467,11 +467,12 @@ if [ "$(cd "$SRC" && pwd -P)" != "$(cd "$DIR" && pwd -P)" ]; then
 		[ -e "$entry" ] || continue
 		name=$(basename "$entry")
 		case "$name" in
-		.git | data | .env | compose.override.yaml) continue ;;
+		.git | data | .env | compose.override.yaml | secrets-key) continue ;;
 		esac
 		rm -rf "${DIR:?}/$name"
 	done
 	tar -C "$SRC" --exclude=./.git --exclude=./data --exclude=./.env --exclude=./compose.override.yaml \
+		--exclude=./secrets-key --exclude=./secrets-key.new \
 		--exclude=./web/node_modules --exclude=./internal/admin/ui/dist --exclude='*.exe' -cf - . |
 		tar -C "$DIR" --no-same-owner -xf -
 	info "Copied to $DIR"
@@ -494,9 +495,18 @@ get_env() { # key: its value in .env
 	sed -n "s/^$1=//p" "$ENV_FILE" | tail -1
 }
 set_env() { # key value: replaces the line of the key, or adds one
-	grep -v "^$1=" "$ENV_FILE" >"$TMP/env" || true
-	printf '%s=%s\n' "$1" "$2" >>"$TMP/env"
-	cat "$TMP/env" >"$ENV_FILE"
+	# one line: a line break in an option would add a line of its own to .env
+	if [ "$(printf '%s' "$2" | LC_ALL=C tr -d '[:cntrl:]')" != "$2" ]; then
+		die "the value of $1 can't have a line break or another control character"
+	fi
+	# written next to it, then renamed: a full disk or a stop never leaves .env half written, without the key of the
+	# secrets. Each step with &&: set -e doesn't stop what || tests
+	if ! (umask 077 && { grep -v "^$1=" "$ENV_FILE" || [ $? -eq 1 ]; } >"$ENV_FILE.new" &&
+		printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE.new" && [ "$(tail -n 1 "$ENV_FILE.new")" = "$1=$2" ]); then
+		rm -f "$ENV_FILE.new"
+		die "can't write $ENV_FILE: is the disk full? It's as it was"
+	fi
+	mv -f "$ENV_FILE.new" "$ENV_FILE"
 }
 local_addresses() {
 	ip -o address show | awk '{ split($4, a, "/"); print a[1] }'
@@ -564,7 +574,31 @@ if [ -z "$TIME_ZONE" ]; then
 	[ -n "$TIME_ZONE" ] || TIME_ZONE=UTC
 fi
 
-# the compose files: compose.yaml, the override of this host, then the ways of the routed servers
+# the key of the secrets in the database (the private keys, the authenticators, the password of Active Directory):
+# made once, then kept. Authway Server encrypts them with it as it starts, and refuses another key afterwards. A new
+# one goes in the file secrets-key, which only root reads, given to the container as a Docker secret
+# (compose.secrets.yaml): an environment variable would show in docker inspect. An install that has it in .env keeps
+# it there
+KEY_FILE=$DIR/secrets-key
+NEW_KEY=no
+if [ -z "$(get_env AUTHWAY_SECRETS_KEY)" ] && [ ! -s "$KEY_FILE" ]; then
+	if ! (umask 077 && head -c 32 /dev/urandom | base64 >"$KEY_FILE.new" && [ -s "$KEY_FILE.new" ]); then
+		rm -f "$KEY_FILE.new"
+		die "can't write $KEY_FILE: is the disk full?"
+	fi
+	mv -f "$KEY_FILE.new" "$KEY_FILE"
+	NEW_KEY=yes
+fi
+if [ -n "$(get_env AUTHWAY_SECRETS_KEY)" ]; then
+	KEY_IN="AUTHWAY_SECRETS_KEY in $ENV_FILE"
+	[ ! -s "$KEY_FILE" ] || warn "$KEY_FILE isn't used: the key is AUTHWAY_SECRETS_KEY in $ENV_FILE"
+else
+	KEY_IN=$KEY_FILE
+	chmod 600 "$KEY_FILE"
+fi
+
+# the compose files: compose.yaml, the override of this host, then the ways of the routed servers, and the key as a
+# Docker secret
 compose_file=$(get_env COMPOSE_FILE)
 if [ -z "$HOST_ROUTES" ]; then
 	case ":$compose_file:" in
@@ -581,24 +615,18 @@ case ":$compose_file:" in
 	;;
 esac
 [ "$HOST_ROUTES" = no ] || files="$files:compose.host-routes.yaml"
+[ "$KEY_IN" != "$KEY_FILE" ] || files="$files:compose.secrets.yaml"
 
 set_env AUTHWAY_PUBLIC_HOST "$PUBLIC_HOST"
 set_env AUTHWAY_UI_ADDRESS "$UI_ADDRESS"
 set_env TZ "$TIME_ZONE"
 set_env COMPOSE_FILE "$files"
-# the key of the secrets in the database (the private keys, the authenticators, the password of Active Directory):
-# made once, then kept. Authway Server encrypts them with it as it starts, and refuses another key afterwards
-NEW_KEY=no
-if [ -z "$(get_env AUTHWAY_SECRETS_KEY)" ]; then
-	set_env AUTHWAY_SECRETS_KEY "$(head -c 32 /dev/urandom | base64)"
-	NEW_KEY=yes
-fi
 info "Public host: $PUBLIC_HOST"
 info "Web UI: $UI_ADDRESS"
 info "Time zone: $TIME_ZONE"
 info "Routed servers through the Docker host: $HOST_ROUTES"
 if [ "$NEW_KEY" = yes ]; then
-	info "The key of the secrets in the database is new: AUTHWAY_SECRETS_KEY in $ENV_FILE"
+	info "The key of the secrets in the database is new: $KEY_IN"
 fi
 
 # ---- the image -------------------------------------------------------------------------------------------------
@@ -689,7 +717,7 @@ info "Web UI:   ${BOLD}https://$(url_host "$web_host"):8443${RESET}   (accept th
 info "Folder:   $DIR   (settings in .env, data in data/)"
 if [ "$NEW_KEY" = yes ]; then
 	info ""
-	warn "keep a copy of AUTHWAY_SECRETS_KEY from $ENV_FILE away from this host: without it, the database can't be used."
+	warn "keep a copy of the key in $KEY_IN away from this host: without it, the database can't be used."
 	info "An encrypted backup (Settings > Backup and restore) restores without it."
 fi
 info ""

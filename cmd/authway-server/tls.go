@@ -79,6 +79,7 @@ func (c *certificates) paths() (string, string) {
 
 // loadLocked reads the pair, and makes a self-signed one when both files are missing
 func (c *certificates) loadLocked() (bool, error) {
+	c.finishLocked()
 	certPath, keyPath := c.paths()
 	certPEM, certErr := os.ReadFile(certPath)
 	keyPEM, keyErr := os.ReadFile(keyPath)
@@ -278,24 +279,56 @@ func (c *certificates) makeLocked() ([]byte, []byte, error) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	certPath, keyPath := c.paths()
-	// each file whole or not at all: a reader never gets half of one
-	if err := writeAtomic(keyPath, keyPEM, 0o600); err != nil {
+	// both written whole next to the files first, then renamed: a stop between the two renames leaves the rest of the
+	// new pair, which the next start finishes (finishLocked), never a key and a certificate that don't match
+	if err := os.WriteFile(keyPath+pendingSuffix, keyPEM, 0o600); err != nil {
 		return nil, nil, err
 	}
-	if err := writeAtomic(certPath, certPEM, 0o644); err != nil {
+	if err := os.WriteFile(certPath+pendingSuffix, certPEM, 0o644); err != nil {
+		os.Remove(keyPath + pendingSuffix)
+		return nil, nil, err
+	}
+	if err := os.Rename(keyPath+pendingSuffix, keyPath); err != nil {
+		os.Remove(keyPath + pendingSuffix)
+		os.Remove(certPath + pendingSuffix)
+		return nil, nil, err
+	}
+	if err := os.Rename(certPath+pendingSuffix, certPath); err != nil {
 		return nil, nil, err
 	}
 	return certPEM, keyPEM, nil
 }
 
-func writeAtomic(path string, data []byte, mode os.FileMode) error {
-	temporary := path + ".new"
-	if err := os.WriteFile(temporary, data, mode); err != nil {
-		return err
+// pendingSuffix marks the files of a new self-signed pair, before they're renamed: only Authway Server writes them
+const pendingSuffix = ".new"
+
+// finishLocked finishes a new self-signed pair that a stop interrupted: its files that weren't renamed yet are, when
+// they make a pair with the rest; otherwise they're left out. Only the files of pendingSuffix: never a pair of the
+// administrator's.
+func (c *certificates) finishLocked() {
+	certPath, keyPath := c.paths()
+	certNew, certErr := os.ReadFile(certPath + pendingSuffix)
+	keyNew, keyErr := os.ReadFile(keyPath + pendingSuffix)
+	switch {
+	case certErr != nil && keyErr != nil:
+		return
+	case certErr == nil && keyErr == nil:
+		// stopped before the renames: the new pair, whole, replaces the one of before
+		if _, err := tls.X509KeyPair(certNew, keyNew); err == nil && os.Rename(keyPath+pendingSuffix, keyPath) == nil &&
+			os.Rename(certPath+pendingSuffix, certPath) == nil {
+			c.log.Info("a new self-signed certificate for the web UI, interrupted by a stop, is finished")
+			return
+		}
+	case certErr == nil:
+		// stopped between the renames: the key is in place, the certificate isn't yet
+		if key, err := os.ReadFile(keyPath); err == nil {
+			if _, err := tls.X509KeyPair(certNew, key); err == nil && os.Rename(certPath+pendingSuffix, certPath) == nil {
+				c.log.Info("a new self-signed certificate for the web UI, interrupted by a stop, is finished")
+				return
+			}
+		}
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	return nil
+	// written in part: the pair of before stays
+	os.Remove(certPath + pendingSuffix)
+	os.Remove(keyPath + pendingSuffix)
 }

@@ -46,6 +46,16 @@ const accessModes = [
   { value: true, label: 'Only some of them' },
 ]
 const typedNames = computed(() => listed.value && rows.value.some((row) => isName(row.target)))
+// the internal domains of the settings: only names under them open the server's networks. null until read
+const internalDomains = ref<string[] | null>(null)
+api
+  .settings()
+  .then((settings) => {
+    internalDomains.value = settings.internal_domains
+  })
+  .catch(() => {})
+// names on a server with networks, while any name can open them
+const anyNameOpens = computed(() => typedNames.value && hasNetworks.value && internalDomains.value?.length === 0)
 const routeAllHelp = computed(
   () =>
     `The device's internet traffic also goes out through this server. If off, only traffic for ${hasNetworks.value ? "the server's networks" : 'the sites below'} uses the VPN.`,
@@ -62,8 +72,14 @@ const accessHelp = computed(() => {
     help += " A name on the internet, such as app.example.com, also goes through the VPN, so the site sees the server's public address."
   }
   help += typedNames.value ? ' With a name, the peer uses Authway Server as its DNS server.' : " The peer still uses the server's DNS servers."
+  if (internalDomains.value?.length) {
+    help += ` Only names under ${internalDomains.value.join(', ')} (Settings › General) open addresses inside the networks; other names only reach the internet.`
+  }
   help +=
     ' To allow only some traffic, choose TCP, UDP, both or ping instead of all traffic, and the ports: one such as 3389, several such as 80, 443, or a range such as 8000-8090. Empty ports are all of them.'
+  if (props.server.client_to_client || props.server.reachable_servers.length > 0) {
+    help += ` This server lets its peers reach other peers: with access rules, this one reaches only those whose VPN address is in its rules, such as ${props.server.network.replace(/\.0\/\d+$/, '.5')}.`
+  }
   return form.value.route_all ? `${help} Since all its traffic goes through the VPN, it can also reach the internet, but no other private networks.` : help
 })
 const accessError = computed(() => {
@@ -334,6 +350,10 @@ async function save() {
         :help="accessHelp"
       />
       <UiNotice v-if="wildcardHint" tone="info">{{ wildcardHint }}</UiNotice>
+      <UiNotice v-if="anyNameOpens" tone="warning">
+        No internal domains are set, so a name here opens any address of the server's networks that its DNS gives.
+        For names whose DNS isn't yours, list your own domains in Settings › General › Internal domains.
+      </UiNotice>
       <UiNotice v-if="changesFile" tone="info">
         This changes the configuration file. The Authway app gets the new settings at its next login. For the
         WireGuard apps, download the file again.

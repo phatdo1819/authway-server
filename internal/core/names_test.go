@@ -265,3 +265,40 @@ func TestNamesWithoutLogin(t *testing.T) {
 		t.Error("resolver of a blocked peer")
 	}
 }
+
+// A session past its end opens no address of a name, and Authway Server looks up no name for it, though the next
+// Tick hasn't ended it yet.
+func TestNamesAfterTheSessionEnd(t *testing.T) {
+	f := setup(t)
+	office := f.serverWith(store.AuthPassword, func(input *ServerInput) {
+		input.Networks = []string{"192.168.1.0/24"}
+		input.DNS = []string{"192.168.1.1"}
+	})
+	user := f.user("alice")
+	peer, err := f.s.CreatePeer(testActor, office.ID, PeerInput{Name: "laptop", Enabled: true, UserID: user.ID,
+		Access: access("*.corp.lan", "files.corp.lan")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := f.login(peer, "203.0.113.5"); a.Status != 200 {
+		t.Fatalf("login: %+v", a)
+	}
+	address := netip.MustParseAddr(peer.Address)
+	f.s.learn(address, answer(t, "a.corp.lan.", "A 192.168.1.20 60"))
+	f.s.mu.Lock()
+	looked := len(f.s.lookupPeersLocked())
+	f.s.mu.Unlock()
+	if !f.net.Reaches("wg0", address, netip.MustParseAddr("192.168.1.20")) || looked != 1 {
+		t.Fatalf("logged in: learned %+v, lookups %d", f.net.Learned, looked)
+	}
+	// past its end, before any Tick
+	session := f.session(peer.ID)
+	f.clock.now = time.Unix(session.ExpiresAt, 0)
+	f.s.learn(address, answer(t, "b.corp.lan.", "A 192.168.1.21 60"))
+	f.s.mu.Lock()
+	looked = len(f.s.lookupPeersLocked())
+	f.s.mu.Unlock()
+	if f.net.Reaches("wg0", address, netip.MustParseAddr("192.168.1.21")) || looked != 0 {
+		t.Errorf("past the end: learned %+v, lookups %d", f.net.Learned, looked)
+	}
+}

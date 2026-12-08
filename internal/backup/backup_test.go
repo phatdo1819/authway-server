@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,6 +59,31 @@ func TestSealOpen(t *testing.T) {
 	} {
 		if _, _, err := Open(test.data, "correct horse battery"); !errors.Is(err, test.expect) {
 			t.Fatalf("%s: %v", test.name, err)
+		}
+	}
+
+	// what can't open is refused before the key, even when it asks for the costliest one
+	costly := func(change func(map[string]any)) []byte {
+		return edit(func(e map[string]any) {
+			e["kdf"].(map[string]any)["memory"] = 256 * 1024
+			e["kdf"].(map[string]any)["time"] = 10
+			change(e)
+		})
+	}
+	for _, test := range []struct {
+		name       string
+		data       []byte
+		passphrase string
+		expect     error
+	}{
+		{"short nonce", costly(func(e map[string]any) { e["nonce"] = "AAAA" }), "correct horse battery", ErrFormat},
+		{"no content", costly(func(e map[string]any) { e["data"] = "" }), "correct horse battery", ErrFormat},
+		{"passphrase too long", costly(func(map[string]any) {}), strings.Repeat("x", MaxPassphrase+1), ErrPassphrase},
+	} {
+		start := time.Now()
+		_, _, err := Open(test.data, test.passphrase)
+		if took := time.Since(start); !errors.Is(err, test.expect) || took > 200*time.Millisecond {
+			t.Errorf("%s: %v after %s", test.name, err, took)
 		}
 	}
 

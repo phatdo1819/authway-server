@@ -1,8 +1,9 @@
 package network
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
-	"hash/fnv"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -197,13 +198,18 @@ type PortAccess struct {
 
 // LearnedPortsSet is the set of the addresses that the peers learned for the names of their rules with these ports,
 // by the text of the ports, as LearnedSet has those of the rules without ports. The name holds a hash of the text: the
-// commands that add an address between two Apply find the set the ruleset made.
+// commands that add an address between two Apply find the set the ruleset made. 64 bits of SHA-256: two texts of one
+// server with the same name are out of reach, and namePorts leaves out the second one anyway.
 func LearnedPortsSet(iface string, ipv6 bool, ports string) string {
-	hash := fnv.New32a()
-	hash.Write([]byte(ports))
 	version := ""
 	if ipv6 {
 		version = "6"
 	}
-	return fmt.Sprintf("%s_lp%s_%08x", iface, version, hash.Sum32())
+	return fmt.Sprintf("%s_lp%s_%016x", iface, version, portsSetHash(ports))
+}
+
+// portsSetHash is the hash of the name of a set of ports: a variable for the test of a clash
+var portsSetHash = func(ports string) uint64 {
+	sum := sha256.Sum256([]byte(ports))
+	return binary.BigEndian.Uint64(sum[:8])
 }
