@@ -93,13 +93,13 @@ func (c *Config) write(keys bool) string {
 	line("[Interface]")
 	line("# Name = %s", oneLine(c.PeerName))
 	if c.Login != "" {
-		line("# Login = %s", c.Login)
+		line("# Login = %s", oneLine(c.Login))
 	}
 	if c.NameRoutes {
 		line("# NameRoutes = 1")
 	}
 	if keys {
-		line("PrivateKey = %s", c.PrivateKey)
+		line("PrivateKey = %s", oneLine(c.PrivateKey))
 	}
 	if c.Address6.IsValid() {
 		line("Address = %s/32, %s/128", c.Address, c.Address6)
@@ -107,7 +107,7 @@ func (c *Config) write(keys bool) string {
 		line("Address = %s/32", c.Address)
 	}
 	if len(c.DNS) > 0 {
-		line("DNS = %s", strings.Join(c.DNS, ", "))
+		line("DNS = %s", oneLine(strings.Join(c.DNS, ", ")))
 	}
 	if c.MTU > 0 {
 		line("MTU = %d", c.MTU)
@@ -115,14 +115,14 @@ func (c *Config) write(keys bool) string {
 	line("")
 	line("[Peer]")
 	line("# Name = %s", oneLine(c.ServerName))
-	line("PublicKey = %s", c.ServerPublicKey)
+	line("PublicKey = %s", oneLine(c.ServerPublicKey))
 	if keys {
-		line("PresharedKey = %s", c.PresharedKey)
+		line("PresharedKey = %s", oneLine(c.PresharedKey))
 	}
-	line("AllowedIPs = %s", strings.Join(c.AllowedIPs, ", "))
-	line("Endpoint = %s", c.Endpoint)
+	line("AllowedIPs = %s", oneLine(strings.Join(c.AllowedIPs, ", ")))
+	line("Endpoint = %s", oneLine(c.Endpoint))
 	if len(c.Fallbacks) > 0 {
-		line("# Fallback = %s", strings.Join(c.Fallbacks, ", "))
+		line("# Fallback = %s", oneLine(strings.Join(c.Fallbacks, ", ")))
 	}
 	if c.Keepalive > 0 {
 		line("PersistentKeepalive = %d", c.Keepalive)

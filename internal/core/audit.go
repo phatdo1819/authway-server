@@ -26,7 +26,7 @@ func (s *Service) changeLocked(by Actor, event store.Event) {
 var webKinds = []string{
 	"directory_failed", "directory_restored", "directory_held", "directory_confirmed",
 	"admin_login", "admin_login_failed", "admin_added", "admin_changed", "admin_deleted", "admin_password_reset",
-	"admin_password_changed", "admin_mfa_on", "admin_mfa_removed", "settings_changed", "backup_made", "backup_restored",
+	"admin_password_changed", "admin_mfa_on", "admin_mfa_removed", "admin_device_revoked", "settings_changed", "backup_made", "backup_restored",
 	"server_added", "server_changed", "server_deleted", "router_routes_updated",
 	"peer_added", "peer_changed", "peer_deleted", "peer_keys", "peer_config", "session_ended", "alerts_cleared",
 	"device_allowed", "device_revoked", "device_approved", "device_rejected",

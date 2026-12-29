@@ -66,12 +66,28 @@ function formatTime(iso) {
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+let loadingStatus = false;
+
 function schedule(seconds) {
+  const clamped = Math.min(300, Math.max(1, Number(seconds) || 10));
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(load, seconds * 1000);
+  refreshTimer = setTimeout(load, clamped * 1000);
 }
 
 async function load() {
+  if (loadingStatus) {
+    return;
+  }
+  loadingStatus = true;
+  clearTimeout(refreshTimer);
+  try {
+    await loadInner();
+  } finally {
+    loadingStatus = false;
+  }
+}
+
+async function loadInner() {
   const { status, data } = await call("GET", "api/status");
   if (status === 429) {
     // too many requests from this address: the same page again a little later

@@ -92,6 +92,8 @@ type Admin struct {
 	// the checks of the own password under way, by administrator: they count toward the limit until they end, so
 	// requests sent at once can't try more passwords than maxPasswordFailures
 	passwordChecks map[int64]int
+	// rate limit for POST /api/restore/check (Argon2id KDF) per administrator
+	restoreChecks map[int64][]time.Time
 }
 
 // attempt is a login from an address: counted before its password check, so the logins sent at once can't all pass
@@ -134,6 +136,7 @@ func New(service *core.Service, options Options) *Admin {
 		core: service, log: options.Log, secure: options.Secure, proxies: options.TrustedProxies,
 		sessions: map[string]*session{}, failures: map[netip.Addr][]*attempt{}, codeFailures: map[int64][]time.Time{},
 		passwordFailures: map[int64][]time.Time{}, passwordChecks: map[int64]int{},
+		restoreChecks: map[int64][]time.Time{},
 	}
 }
 
@@ -145,10 +148,10 @@ func (a *Admin) Handler() http.Handler {
 		mux.Handle(pattern, a.authenticated(need, h))
 	}
 	mux.HandleFunc("POST /api/login", a.login)
-	// the health check of the container, without a login: short codes of what fails, nothing more
+	// the health check of the container, without a login: do not expose internal failing component codes publicly
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if failing := a.core.Health(); len(failing) > 0 {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "failing": failing})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -157,6 +160,16 @@ func (a *Admin) Handler() http.Handler {
 	// the account of the administrator logged in: also before its setup
 	route("POST /api/logout", needLogin, a.logout)
 	route("GET /api/me", needLogin, a.me)
+	route("GET /api/me/devices", needLogin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		return a.core.AdminDevices(who.id())
+	})
+	route("DELETE /api/me/devices/{id}", needLogin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		id, err := pathID(r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.core.ForgetAdminDevice(actor(who, r), who.id(), id)
+	})
 	route("PUT /api/me/password", needLogin, a.changePassword)
 	route("POST /api/me/totp", needLogin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
 		var input struct {
@@ -235,6 +248,25 @@ func (a *Admin) Handler() http.Handler {
 	// a backup has every key and password hash, and a restore replaces everything: an Administrator, with the password
 	mux.Handle("POST /api/backup", a.authenticatedRaw(needAdmin, a.backup))
 	route("POST /api/restore/check", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		const (
+			restoreCheckWindow = 15 * time.Second
+			maxRestoreChecks   = 5
+		)
+		now := time.Now()
+		a.mu.Lock()
+		kept := a.restoreChecks[who.id()][:0:0]
+		for _, at := range a.restoreChecks[who.id()] {
+			if now.Sub(at) < restoreCheckWindow {
+				kept = append(kept, at)
+			}
+		}
+		if len(kept) >= maxRestoreChecks {
+			a.restoreChecks[who.id()] = kept
+			a.mu.Unlock()
+			return nil, &core.RefusedError{Code: "too_many_attempts"}
+		}
+		a.restoreChecks[who.id()] = append(kept, now)
+		a.mu.Unlock()
 		var input struct {
 			Passphrase string `json:"passphrase"`
 			Backup     string `json:"backup"`
@@ -248,6 +280,24 @@ func (a *Admin) Handler() http.Handler {
 
 	route("GET /api/admins", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
 		return a.core.Admins()
+	})
+	route("GET /api/admins/{id}/devices", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		id, err := pathID(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.core.AdminDevices(id)
+	})
+	route("DELETE /api/admins/{id}/devices/{deviceId}", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		id, err := pathID(r)
+		if err != nil {
+			return nil, err
+		}
+		deviceID, err := strconv.ParseInt(r.PathValue("deviceId"), 10, 64)
+		if err != nil || deviceID <= 0 {
+			return nil, errBadRequest
+		}
+		return nil, a.core.ForgetAdminDevice(actor(who, r), id, deviceID)
 	})
 	route("POST /api/admins", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
 		var input core.AdminInput
@@ -520,16 +570,19 @@ func (a *Admin) Handler() http.Handler {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	})
 	mux.Handle("/", onlyGet(a.static()))
-	return headers(mux)
+	return a.headers(mux)
 }
 
-func headers(next http.Handler) http.Handler {
+func (a *Admin) headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if a.secureFor(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
@@ -708,12 +761,22 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 	if now.Sub(a.swept) >= time.Minute {
 		a.sweepFailuresLocked(now)
 	}
+	// bucket IPv6 addresses by /64 to prevent single-subnet rotation bypasses and map exhaustion
+	if counted.Is6() {
+		counted = netip.PrefixFrom(counted, 64).Masked().Addr()
+	}
 	recent := recentAttempts(a.failures[counted], now)
 	if len(recent) >= maxFailures {
 		a.failures[counted] = recent
 		a.mu.Unlock()
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_attempts", "retry_after": retryAfter(attemptTimes(recent), maxFailures, now)})
 		return
+	}
+	if _, exists := a.failures[counted]; !exists && len(a.failures) >= maxTrackedIPs {
+		a.sweepFailuresLocked(now)
+		if len(a.failures) >= maxTrackedIPs {
+			a.evictOldestFailureLocked()
+		}
 	}
 	a.failures[counted] = append(recent, pending)
 	a.mu.Unlock()
@@ -1249,6 +1312,8 @@ func recentFailures(list []time.Time, now time.Time) []time.Time {
 	return kept
 }
 
+const maxTrackedIPs = 10000
+
 // sweepFailuresLocked drops the addresses whose attempts are all older than failWindow
 func (a *Admin) sweepFailuresLocked(now time.Time) {
 	for address, list := range a.failures {
@@ -1257,6 +1322,26 @@ func (a *Admin) sweepFailuresLocked(now time.Time) {
 		}
 	}
 	a.swept = now
+}
+
+func (a *Admin) evictOldestFailureLocked() {
+	var oldestAddr netip.Addr
+	var oldestAt time.Time
+	first := true
+	for address, list := range a.failures {
+		var latest time.Time
+		for _, entry := range list {
+			if entry.at.After(latest) {
+				latest = entry.at
+			}
+		}
+		if first || latest.Before(oldestAt) {
+			oldestAddr, oldestAt, first = address, latest, false
+		}
+	}
+	if !first {
+		delete(a.failures, oldestAddr)
+	}
 }
 
 func recentAttempts(list []*attempt, now time.Time) []*attempt {

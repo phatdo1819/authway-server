@@ -104,15 +104,11 @@ func routeViews(routes []system.Route) []RouteView {
 // the addresses that tell the default routes of the container: its addresses on the Docker network
 var defaultProbes = []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")}
 
-// syncHostRoutesLocked tells the helper of the Docker host the routes of the routed servers on a Docker bridge,
-// after each change and at each Tick: the file changes only when they do, or when it's gone.
-func (s *Service) syncHostRoutesLocked() {
-	if s.opts.HostRoutes == "" || s.opts.System == nil {
-		return
-	}
+// buildHostWantedLocked computes the hostroute Wanted payload from the current database state.
+func (s *Service) buildHostWantedLocked() (hostroute.Wanted, bool) {
 	servers, err := s.db.Q().Servers()
 	if err != nil {
-		return
+		return hostroute.Wanted{}, false
 	}
 	wanted := hostroute.Wanted{Addresses: []string{}, Routes: []hostroute.Want{}}
 	for _, probe := range defaultProbes {
@@ -132,16 +128,57 @@ func (s *Service) syncHostRoutesLocked() {
 			}
 		}
 	}
-	if s.hostWanted != nil && reflect.DeepEqual(*s.hostWanted, wanted) && hostroute.WantedExists(s.opts.HostRoutes) {
+	return wanted, true
+}
+
+// syncHostRoutesLocked tells the helper of the Docker host the routes of the routed servers on a Docker bridge,
+// after each change and at each Tick: the file changes only when they do, or when it's gone.
+func (s *Service) syncHostRoutesLocked() {
+	if s.opts.HostRoutes == "" || s.opts.System == nil {
 		return
 	}
-	if err := hostroute.WriteWanted(s.opts.HostRoutes, wanted); err != nil {
-		if s.hostWriteError != err.Error() {
-			s.log.Error("can't tell the helper of the Docker host the routes", "error", err)
+	wanted, ok := s.buildHostWantedLocked()
+	if !ok {
+		return
+	}
+	dir := s.opts.HostRoutes
+	if s.hostWanted != nil && reflect.DeepEqual(*s.hostWanted, wanted) && hostroute.WantedExists(dir) {
+		s.hostApplied = s.hostSeq
+		return
+	}
+	s.hostSeq++
+	s.mu.Unlock()
+	s.applyMu.Lock()
+	s.mu.Lock()
+	for s.hostApplied != s.hostSeq {
+		seq := s.hostSeq
+		wanted, ok = s.buildHostWantedLocked()
+		if !ok {
+			break
 		}
-		s.hostWriteError = err.Error()
-		return
+		dir = s.opts.HostRoutes
+		if s.hostWanted != nil && reflect.DeepEqual(*s.hostWanted, wanted) && hostroute.WantedExists(dir) {
+			s.hostApplied = seq
+			break
+		}
+		s.mu.Unlock()
+		err := hostroute.WriteWanted(dir, wanted)
+		s.mu.Lock()
+		s.hostApplied = seq
+		if s.hostSeq != seq {
+			continue
+		}
+		if err != nil {
+			if s.hostWriteError != err.Error() {
+				s.log.Error("can't tell the helper of the Docker host the routes", "error", err)
+			}
+			s.hostWriteError = err.Error()
+		} else {
+			s.hostWriteError = ""
+			w := wanted
+			s.hostWanted = &w
+		}
+		break
 	}
-	s.hostWriteError = ""
-	s.hostWanted = &wanted
+	s.applyMu.Unlock()
 }

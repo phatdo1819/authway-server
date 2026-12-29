@@ -161,6 +161,9 @@ func (s *Service) UpdatePeer(by Actor, id int64, input PeerInput) (*PeerView, er
 	}
 	s.applyLocked()
 	s.closeLearnedLocked(server, peer, closed)
+	if fresh, err := s.db.Q().Peer(id); err == nil {
+		peer = fresh
+	}
 	return s.peerViewLocked(peer)
 }
 
@@ -172,8 +175,10 @@ func (s *Service) DeletePeer(by Actor, id int64) error {
 		return notFound(err)
 	}
 	serverName := ""
-	if server, err := s.db.Q().Server(peer.ServerID); err == nil {
-		serverName = server.Name
+	var server *store.Server
+	if srv, err := s.db.Q().Server(peer.ServerID); err == nil {
+		server = srv
+		serverName = srv.Name
 	}
 	username := s.usernameLocked(peer.UserID)
 	s.endSessionsLocked(func(session store.Session) bool { return session.PeerID == id }, EndPeerChanged)
@@ -185,7 +190,11 @@ func (s *Service) DeletePeer(by Actor, id int64) error {
 		return notFound(err)
 	}
 	delete(s.counters, id)
-	s.dropLearnedLocked(id)
+	if server != nil {
+		s.forgetLearnedLocked(server, peer)
+	} else {
+		s.dropLearnedLocked(id)
+	}
 	s.log.Info("peer deleted", "peer", peer.Name, "address", peer.Address)
 	s.changeLocked(by, store.Event{Kind: "peer_deleted", ServerName: serverName, PeerName: peer.Name, Username: username,
 		Detail: peer.Address})
@@ -223,7 +232,8 @@ func (s *Service) RegeneratePeerKeys(by Actor, id int64) (*PeerView, error) {
 		s.log.Error("can't clear the alerts of a peer", "error", err)
 	}
 	s.forgetPeerLocked(id)
-	// the device and the WireGuard key it gave belonged to the old keys: a device enrolls with the new file
+	// the device and the WireGuard key it gave belonged to the old keys: a device enrolls with the new file;
+	// clear in-memory fields too so peerViewLocked(peer) below reflects the reset without re-querying DB
 	s.resetDeviceLocked(server, id)
 	peer.DeviceKey, peer.DeviceKeyAt = "", 0
 	s.log.Info("new keys for a peer", "peer", peer.Name)

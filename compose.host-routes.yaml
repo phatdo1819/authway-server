@@ -46,11 +46,17 @@ services:
       - NET_ADMIN
     security_opt:
       - no-new-privileges:true
+    # HIGH-TRUST OPT-IN PROFILE: shares host network namespace with CAP_NET_ADMIN.
+    # Pin AUTHWAY_ROUTE_BRIDGES and/or AUTHWAY_ROUTE_VIA below to restrict next-hops to Authway's Docker bridge.
     read_only: true
+    tmpfs:
+      - /tmp
     environment:
       AUTHWAY_HOST_ROUTES: /host-routes
       AUTHWAY_ROUTE_PUBLIC: ${AUTHWAY_ROUTE_PUBLIC:-}
       AUTHWAY_ROUTE_ALLOW: ${AUTHWAY_ROUTE_ALLOW:-}
+      AUTHWAY_ROUTE_BRIDGES: ${AUTHWAY_ROUTE_BRIDGES:-}
+      AUTHWAY_ROUTE_VIA: ${AUTHWAY_ROUTE_VIA:-}
     volumes:
       - host-routes:/host-routes
     healthcheck:

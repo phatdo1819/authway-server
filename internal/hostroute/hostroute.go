@@ -9,6 +9,8 @@ package hostroute
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -27,6 +29,10 @@ const (
 	Interval = 5 * time.Second
 	// a report older than this: the helper is stopped
 	StaleAfter = 30 * time.Second
+	// bounds on files exchanged with the privileged host-routes helper
+	MaxJSONBytes = 256 << 10
+	MaxAddresses = 16
+	MaxRoutes    = 200
 )
 
 // Wanted is what Authway Server asks of the Docker host.
@@ -112,9 +118,17 @@ func writeJSON(dir, name string, value any) error {
 }
 
 func readJSON(dir, name string, value any) error {
-	data, err := os.ReadFile(filepath.Join(dir, name))
+	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		return err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxJSONBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxJSONBytes {
+		return fmt.Errorf("%s exceeds %d bytes", name, MaxJSONBytes)
 	}
 	return json.Unmarshal(data, value)
 }

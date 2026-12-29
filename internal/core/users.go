@@ -3,6 +3,7 @@ package core
 import (
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/phatdo1819/authway-server/internal/store"
@@ -219,10 +220,24 @@ func (s *Service) CheckTOTP(by Actor, id int64, code string) (*UserView, error) 
 	case user.TOTPConfirmedAt != 0:
 		return nil, &ValidationError{Fields: map[string]string{"code": "otp_in_use"}}
 	}
+	const maxTOTPCheckFailures = 5
+	now := s.now()
+	var recent []time.Time
+	for _, at := range s.totpCheckFailures[id] {
+		if now.Sub(at) < LockoutTime {
+			recent = append(recent, at)
+		}
+	}
+	if len(recent) >= maxTOTPCheckFailures {
+		s.totpCheckFailures[id] = recent
+		return nil, &RefusedError{Code: "too_many_attempts"}
+	}
 	// not kept as used: the user can log in with the same code right after
-	if _, ok := totp.Verify(user.TOTPSecret, strings.TrimSpace(code), s.now()); !ok {
+	if _, ok := totp.Verify(user.TOTPSecret, strings.TrimSpace(code), now); !ok {
+		s.totpCheckFailures[id] = append(recent, now)
 		return nil, &ValidationError{Fields: map[string]string{"code": "invalid_otp"}}
 	}
+	delete(s.totpCheckFailures, id)
 	if err := s.db.Q().ConfirmUserTOTP(id, s.now().Unix()); err != nil {
 		return nil, err
 	}

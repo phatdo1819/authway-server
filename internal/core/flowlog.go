@@ -125,8 +125,16 @@ func (r *flowRecorder) configure(mode string, peers map[netip.Addr]*flowPeer, ow
 func (r *flowRecorder) noteName(address netip.Addr, name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.names) >= maxFlowNames {
-		r.names = map[netip.Addr]string{}
+	if _, exists := r.names[address]; !exists && len(r.names) >= maxFlowNames {
+		// Evict a quarter of entries rather than wiping all active hostname attributions at once.
+		remove := maxFlowNames / 4
+		for key := range r.names {
+			delete(r.names, key)
+			remove--
+			if remove <= 0 {
+				break
+			}
+		}
 	}
 	r.names[address] = name
 }

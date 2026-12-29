@@ -3,7 +3,6 @@ package admin
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -52,7 +51,7 @@ func TestSystemAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, data := anonymous.do("GET", "/healthz", "", false)
-	if w.Code != 503 || data["status"] != "unhealthy" || fmt.Sprint(data["failing"]) != "[configuration]" || strings.Contains(w.Body.String(), "nft") {
+	if w.Code != 503 || data["status"] != "unhealthy" || data["failing"] != nil || strings.Contains(w.Body.String(), "nft") {
 		t.Errorf("unhealthy: %d %s", w.Code, w.Body.String())
 	}
 	fake.ApplyError = nil

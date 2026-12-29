@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	ber "github.com/go-asn1-ber/asn1-ber"
 	"github.com/go-ldap/ldap/v3"
 
 	"github.com/phatdo1819/authway-server/internal/english"
@@ -111,6 +112,12 @@ type Client interface {
 // LDAP is the Client of a real directory: one connection for each call.
 type LDAP struct{}
 
+func init() {
+	// Bound ASN.1 BER packet allocation and nesting depth against malicious or malformed LDAP responses.
+	ber.MaxPacketLengthBytes = 16 << 20
+	ber.MaxNestingDepth = 64
+}
+
 var now = time.Now
 
 // How long a whole call can take, whatever the domain controllers do: a login ends before the 15 seconds the login
@@ -147,6 +154,9 @@ func (LDAP) Members(cfg Config) (Group, error) {
 }
 
 func (cfg Config) members(conn *ldap.Conn) (Group, error) {
+	if cfg.BindUser == "" || cfg.BindPassword == "" {
+		return Group{}, errors.New("the directory bind credentials are missing")
+	}
 	if err := conn.Bind(cfg.BindUser, cfg.BindPassword); err != nil {
 		return Group{}, serviceError(err)
 	}
@@ -220,6 +230,9 @@ func (LDAP) Authenticate(cfg Config, id, password string) (User, error) {
 }
 
 func (cfg Config) authenticate(conn *ldap.Conn, guid []byte, password string) (User, error) {
+	if cfg.BindUser == "" || cfg.BindPassword == "" {
+		return User{}, errors.New("the directory bind credentials are missing")
+	}
 	if err := conn.Bind(cfg.BindUser, cfg.BindPassword); err != nil {
 		return User{}, serviceError(err)
 	}

@@ -46,14 +46,15 @@ services:
       # the public name or IP of this host: the default address of new WireGuard servers. In .env
       AUTHWAY_PUBLIC_HOST: ${AUTHWAY_PUBLIC_HOST:-vpn.example.com}
       TZ: ${TZ:-}
-      # the key of the secrets in the database: in .env, apart from the data folder
+      # the key of the secrets in the database: prefer compose.secrets.yaml (AUTHWAY_SECRETS_KEY_FILE) so the key
+      # does not appear in container environment metadata (`docker inspect`); AUTHWAY_SECRETS_KEY is kept for upgrades
       AUTHWAY_SECRETS_KEY: ${AUTHWAY_SECRETS_KEY:-}
     ports:
       # one UDP port for each WireGuard server: 51820 for the first, 51821 for the second... Over IPv4 and IPv6
       - "51820-51829:51820-51829/udp"
-      # the web UI: keep it on the local network, never open it to the internet. Without AUTHWAY_UI_ADDRESS, on
-      # every address of the host, and Docker's rules come before a firewall like ufw
-      - "${AUTHWAY_UI_ADDRESS:-0.0.0.0}:8443:8443"
+      # the web UI: defaults to 127.0.0.1 (fail-closed) so Docker's NAT rules do not bypass ufw and expose 8443 publicly.
+      # Set AUTHWAY_UI_ADDRESS in .env to your host's LAN IP when accessing from another machine.
+      - "${AUTHWAY_UI_ADDRESS:-127.0.0.1}:8443:8443"
     volumes:
       - ./data:/data
     # the log of the container, docker compose logs: 3 files of 10 MB at most, the oldest goes

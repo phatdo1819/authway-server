@@ -282,6 +282,8 @@ func hostRoutes(args []string) int {
 	logLevel := flags.String("log-level", env("AUTHWAY_LOG_LEVEL", "info"), "debug, info, warn or error (AUTHWAY_LOG_LEVEL)")
 	publicText := flags.String("public", env("AUTHWAY_ROUTE_PUBLIC", ""), "the public tunnel networks to route too, IPv4 or global IPv6, separated by commas: without them, only the private IPv4 and the unique local IPv6 ones (AUTHWAY_ROUTE_PUBLIC)")
 	allowText := flags.String("allow", env("AUTHWAY_ROUTE_ALLOW", ""), "the tunnel networks to route even inside or over a route of the host to another network, separated by commas (AUTHWAY_ROUTE_ALLOW)")
+	bridgesText := flags.String("bridges", env("AUTHWAY_ROUTE_BRIDGES", ""), "optional comma-separated list of allowed Docker bridge names for container next-hops (AUTHWAY_ROUTE_BRIDGES)")
+	viaText := flags.String("via", env("AUTHWAY_ROUTE_VIA", ""), "optional comma-separated list of allowed container address prefixes for route next-hops (AUTHWAY_ROUTE_VIA)")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return 2
 	}
@@ -294,6 +296,17 @@ func hostRoutes(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
+	}
+	allowedVias, err := parsePrefixes("-via", *viaText)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	var allowedBridges []string
+	for _, part := range strings.Split(*bridgesText, ",") {
+		if name := strings.TrimSpace(part); name != "" {
+			allowedBridges = append(allowedBridges, name)
+		}
 	}
 	if *health {
 		if err := hostroute.Health(*dir, time.Now()); err != nil {
@@ -317,6 +330,7 @@ func hostRoutes(args []string) int {
 	defer stop()
 	helper := hostroute.NewHelper(*dir, hostroute.System{}, log)
 	helper.Public, helper.Allow = public, allow
+	helper.AllowedBridges, helper.AllowedVias = allowedBridges, allowedVias
 	helper.Run(ctx)
 	return 0
 }
@@ -424,7 +438,7 @@ func run(args []string) int {
 		log.Error("can't read the secrets of the database", "error", secretsProblem(err))
 		return 1
 	case c.secretsKey == nil:
-		log.Warn("the secrets of the database aren't encrypted: set AUTHWAY_SECRETS_KEY")
+		log.Warn("the secrets of the database aren't encrypted: set AUTHWAY_SECRETS_KEY_FILE (recommended) or AUTHWAY_SECRETS_KEY")
 	case encrypted > 0:
 		log.Info("the secrets of the database are encrypted now", "values", encrypted)
 	}

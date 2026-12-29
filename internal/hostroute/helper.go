@@ -76,6 +76,10 @@ type Helper struct {
 	// reaches through a router: a VPN network carved out of a wider network of the company, say. Set by the Docker
 	// host too: without it, a container taken over could take a part of the host's traffic to such a network
 	Allow []netip.Prefix
+	// AllowedBridges and AllowedVias optionally pin which Docker bridge(s) and container address prefix(es) the
+	// helper will accept as route next-hops: set by the Docker host out of reach of the container.
+	AllowedBridges []string
+	AllowedVias    []netip.Prefix
 }
 
 func NewHelper(dir string, host Host, log *slog.Logger) *Helper {
@@ -131,6 +135,11 @@ func (h *Helper) Pass() Report {
 		h.write(report)
 		return report
 	}
+	if len(wanted.Addresses) > MaxAddresses || len(wanted.Routes) > MaxRoutes {
+		report.Error = fmt.Sprintf("too many addresses (%d/%d) or routes (%d/%d)", len(wanted.Addresses), MaxAddresses, len(wanted.Routes), MaxRoutes)
+		h.write(report)
+		return report
+	}
 	report.Routes = h.apply(wanted)
 	h.write(report)
 	return report
@@ -173,6 +182,7 @@ func (h *Helper) apply(wanted Wanted) []State {
 	}
 
 	states := make([]State, len(wanted.Routes))
+	seenRoutes := map[string]bool{}
 	var routes [2][]wantedRoute
 	for index, want := range wanted.Routes {
 		state := &states[index]
@@ -185,6 +195,12 @@ func (h *Helper) apply(wanted Wanted) []State {
 			continue
 		}
 		tunnel = tunnel.Masked()
+		routeKey := tunnel.String() + "|" + via.String()
+		if seenRoutes[routeKey] {
+			state.Error = "duplicate route"
+			continue
+		}
+		seenRoutes[routeKey] = true
 		info := bridgeOf(via)
 		if info.problem != "" {
 			state.Error = info.problem
@@ -211,6 +227,18 @@ func (h *Helper) apply(wanted Wanted) []State {
 
 // findBridge is the bridge of the host where the container has that address: a Docker bridge, directly.
 func (h *Helper) findBridge(via netip.Addr) viaInfo {
+	if len(h.AllowedVias) > 0 {
+		allowed := false
+		for _, prefix := range h.AllowedVias {
+			if prefix.Contains(via) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return viaInfo{problem: via.String() + " is outside the allowed container address prefixes"}
+		}
+	}
 	hop, err := h.host.RouteGet(via)
 	switch {
 	case err != nil:
@@ -221,6 +249,18 @@ func (h *Helper) findBridge(via netip.Addr) viaInfo {
 		return viaInfo{problem: "the container isn't on a network of the Docker host: " + via.String() + " is reached through " + hop.Gateway.String()}
 	case !h.host.IsBridge(hop.Dev):
 		return viaInfo{problem: "the container isn't on a Docker bridge: " + via.String() + " is on " + hop.Dev + ", so the router can reach it directly"}
+	}
+	if len(h.AllowedBridges) > 0 {
+		allowed := false
+		for _, name := range h.AllowedBridges {
+			if name == hop.Dev {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return viaInfo{problem: "the bridge " + hop.Dev + " is not in the allowed bridge list"}
+		}
 	}
 	return viaInfo{bridge: hop.Dev}
 }

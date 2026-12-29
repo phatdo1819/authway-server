@@ -119,6 +119,29 @@ const BufferSize = 8 << 20
 
 // Watch runs conntrack until ctx ends or it stops, and gives each event to each. lost is called when conntrack says
 // that the kernel dropped events. An error when conntrack can't run or stops by itself.
+// readLineBounded reads one newline-delimited line up to maxBytes, discarding overlong lines safely.
+func readLineBounded(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var line []byte
+	overlong := false
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if !overlong {
+			if len(line)+len(chunk) > maxBytes {
+				overlong = true
+				line = nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if err != nil {
+			return line, err
+		}
+		if !isPrefix {
+			return line, nil
+		}
+	}
+}
+
 func Watch(ctx context.Context, each func(Event), lost func()) error {
 	path, err := exec.LookPath("conntrack")
 	if err != nil {
@@ -149,11 +172,14 @@ func Watch(ctx context.Context, each func(Event), lost func()) error {
 		}
 		last <- line
 	}()
-	reader := bufio.NewReaderSize(stdout, 64<<10)
+	const maxLineBytes = 64 << 10
+	reader := bufio.NewReaderSize(stdout, maxLineBytes)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if event, ok := Parse(line); ok {
-			each(event)
+		line, err := readLineBounded(reader, maxLineBytes)
+		if len(line) > 0 {
+			if event, ok := Parse(line); ok {
+				each(event)
+			}
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {

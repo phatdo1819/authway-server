@@ -87,9 +87,12 @@ type AdminInput struct {
 	Version int64 `json:"version"`
 }
 
+const maxPendingTOTPFailures = 5
+
 type pendingSecret struct {
-	secret string
-	at     time.Time
+	secret   string
+	at       time.Time
+	failures int
 }
 
 func adminEvent(kind, username, source, detail string) store.Event {
@@ -590,6 +593,12 @@ func (s *Service) ConfirmAdminTOTP(by Actor, code string) error {
 	}
 	counter, valid := totp.Verify(pending.secret, code, now)
 	if !valid {
+		pending.failures++
+		if pending.failures >= maxPendingTOTPFailures {
+			delete(s.pendingTOTP, id)
+			return &RefusedError{Code: "setup_expired"}
+		}
+		s.pendingTOTP[id] = pending
 		return &ValidationError{Fields: map[string]string{"code": "wrong_code"}}
 	}
 	if err := s.db.Q().SetAdminTOTP(id, pending.secret, now.Unix()); err != nil {

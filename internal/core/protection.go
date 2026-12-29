@@ -161,9 +161,21 @@ func (s *Service) forgetPeerLocked(id int64) {
 	s.dropLearnedLocked(id)
 }
 
+const maxTrustedPeers = 50000
+
 func (l *loginFailures) prune(now time.Time) {
 	for peer := range l.byPeer {
 		l.recent(peer, now)
+	}
+	if len(l.trusted) > maxTrustedPeers {
+		for peer := range l.trusted {
+			if _, hasFailures := l.byPeer[peer]; !hasFailures {
+				delete(l.trusted, peer)
+				if len(l.trusted) <= maxTrustedPeers/2 {
+					break
+				}
+			}
+		}
 	}
 }
 

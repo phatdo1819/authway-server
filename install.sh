@@ -354,6 +354,12 @@ install_docker() {
 		# the official script of Docker: its repository, Docker Engine, containerd, Buildx and Compose
 		info "Installing Docker with its official script, get.docker.com"
 		curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh"
+		if [ -n "${AUTHWAY_DOCKER_SCRIPT_SHA256:-}" ]; then
+			echo "${AUTHWAY_DOCKER_SCRIPT_SHA256}  $TMP/get-docker.sh" | sha256sum -c - >/dev/null 2>&1 ||
+				die "get-docker.sh SHA-256 mismatch (expected $AUTHWAY_DOCKER_SCRIPT_SHA256)"
+		else
+			warn "Running unpinned https://get.docker.com script as root (set AUTHWAY_DOCKER_SCRIPT_SHA256 or pre-install Docker and re-run with --no-docker-install for stricter verification)"
+		fi
 		sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1 || {
 			tail -20 "$TMP/get-docker.log" >&2
 			die "Docker couldn't be installed: see above"
@@ -441,6 +447,10 @@ if [ -n "$script_dir" ] && [ -f "$script_dir/Dockerfile" ] && [ -f "$script_dir/
 	[ -d "$script_dir/cmd/authway-server" ]; then
 	SRC=$script_dir
 elif [ -n "$REPO" ]; then
+	case "$REPO" in
+	https://* | ssh://* | git@*) ;;
+	*) die "--repo must use https://, ssh://, or git@ scheme: $REPO" ;;
+	esac
 	info "Getting the source from $REPO"
 	if [ -n "$REF" ]; then
 		git clone -q --depth 1 --branch "$REF" "$REPO" "$TMP/source"
@@ -705,8 +715,12 @@ if [ "$UPGRADE" = no ]; then
 	fi
 	if [ -n "$password" ]; then
 		info "First administrator: ${BOLD}$user${RESET}"
-		info "Password:            ${BOLD}$password${RESET}   (the web UI asks for a new one at the first login)"
-		[ -z "$first" ] || info "                     It's also in $first until it's changed."
+		if [ "$YES" = yes ] && [ -n "$first" ]; then
+			info "Password:            stored in $first (not printed in --yes mode; read with: sudo cat $first)"
+		else
+			info "Password:            ${BOLD}$password${RESET}   (the web UI asks for a new one at the first login)"
+			[ -z "$first" ] || info "                     It's also in $first until it's changed."
+		fi
 		info ""
 	fi
 fi

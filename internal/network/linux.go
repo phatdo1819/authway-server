@@ -4,6 +4,7 @@ package network
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -23,8 +25,21 @@ import (
 
 // Linux applies the configuration with the kernel WireGuard (netlink, through wgctrl), `ip` and `nft`.
 type Linux struct {
-	client *wgctrl.Client
-	log    *slog.Logger
+	client            *wgctrl.Client
+	log               *slog.Logger
+	conntrackWarnOnce sync.Once
+}
+
+func (l *Linux) hasConntrack() bool {
+	if _, err := exec.LookPath("conntrack"); err != nil {
+		l.conntrackWarnOnce.Do(func() {
+			if l.log != nil {
+				l.log.Warn("conntrack binary not found in PATH: existing learned/redirected flows will remain open until timeout on revocation")
+			}
+		})
+		return false
+	}
+	return true
 }
 
 // NewSystem checks the tools and opens the WireGuard control socket.
@@ -342,7 +357,7 @@ func (l *Linux) RemoveStandIns(standIns ...StandIn) error {
 // ForgetLearned deletes the conntrack entries of the connections of peers marked by a learned address, of all the
 // peers without addresses: the next packet goes through the rules of now.
 func (l *Linux) ForgetLearned(addresses ...netip.Addr) error {
-	if _, err := exec.LookPath("conntrack"); err != nil {
+	if !l.hasConntrack() {
 		return nil
 	}
 	mark := fmt.Sprintf("0x%08x", LearnedMark)
@@ -370,7 +385,7 @@ func (l *Linux) ForgetLearned(addresses ...netip.Addr) error {
 // ForgetLearnedTo deletes the conntrack entries of the connections of peers marked by a learned address, to some of
 // those addresses only (the original destination: a stand-in address, not the internet one it leads to).
 func (l *Linux) ForgetLearnedTo(learned ...Learned) error {
-	if _, err := exec.LookPath("conntrack"); err != nil {
+	if !l.hasConntrack() {
 		return nil
 	}
 	mark := fmt.Sprintf("0x%08x", LearnedMark)
@@ -393,7 +408,7 @@ func (l *Linux) ForgetLearnedTo(learned ...Learned) error {
 }
 
 func (l *Linux) FlushRedirected(addresses ...netip.Addr) error {
-	if _, err := exec.LookPath("conntrack"); err != nil {
+	if !l.hasConntrack() {
 		// without it, the redirected flows end with their conntrack timeouts: a few seconds for DNS
 		return nil
 	}
@@ -500,31 +515,25 @@ func capture(name string, args ...string) ([]byte, error) {
 }
 
 func execute(stdin string, name string, args ...string) ([]byte, error) {
-	command := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = 5 * time.Second
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
-	if err := command.Start(); err != nil {
-		return nil, err
-	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			message := strings.TrimSpace(stderr.String())
-			if message == "" {
-				message = err.Error()
-			}
-			return nil, fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), message)
+	if err := command.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s %s: no answer after %s", name, strings.Join(args, " "), commandTimeout)
 		}
-		return stdout.Bytes(), nil
-	case <-time.After(commandTimeout):
-		command.Process.Kill()
-		<-done
-		return nil, fmt.Errorf("%s %s: no answer after %s", name, strings.Join(args, " "), commandTimeout)
+		message := strings.TrimSpace(stderr.String())
+		if message == "" {
+			message = err.Error()
+		}
+		return nil, fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), message)
 	}
+	return stdout.Bytes(), nil
 }

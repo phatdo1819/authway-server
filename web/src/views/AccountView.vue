@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
-import { api, ApiError } from '../api'
+import { api, ApiError, type AdminDevice } from '../api'
 import UiBadge from '../components/UiBadge.vue'
 import UiButton from '../components/UiButton.vue'
 import UiInput from '../components/UiInput.vue'
 import UiModal from '../components/UiModal.vue'
-import { errorMessage, roleLabel, roles } from '../format'
-import { checkSession, notify, session } from '../state'
+import UiNotice from '../components/UiNotice.vue'
+import { ago, day, errorMessage, roleLabel, roles } from '../format'
+import { checkSession, confirm, notify, session } from '../state'
 import AuthenticatorSetup from './account/AuthenticatorSetup.vue'
 import ChangePasswordForm from './account/ChangePasswordForm.vue'
 
@@ -18,6 +19,24 @@ const removing = ref(false)
 const removePassword = ref('')
 const removeError = ref('')
 const removeBusy = ref(false)
+const devices = ref<AdminDevice[]>([])
+const devicesLoading = ref(true)
+const devicesError = ref('')
+const revokingDeviceId = ref<number | null>(null)
+
+async function loadDevices() {
+  devicesLoading.value = true
+  try {
+    devices.value = await api.myDevices()
+    devicesError.value = ''
+  } catch (e) {
+    devicesError.value = errorMessage(e)
+  } finally {
+    devicesLoading.value = false
+  }
+}
+
+onMounted(loadDevices)
 
 const roleText = computed(() => roles.find((role) => role.value === session.me?.role)?.description ?? '')
 const initials = computed(() => {
@@ -29,6 +48,7 @@ const initials = computed(() => {
 async function enrolled() {
   enrolling.value = false
   await checkSession(true)
+  await loadDevices()
   notify('Authenticator turned on. Your other web UI sessions have been logged out.')
 }
 
@@ -46,11 +66,33 @@ async function removeTotp() {
     removing.value = false
     removePassword.value = ''
     await checkSession(true)
+    await loadDevices()
     notify('Authenticator removed. From now on, you log in with just your password.')
   } catch (e) {
     removeError.value = e instanceof ApiError && e.code === 'validation' ? 'Wrong password.' : errorMessage(e)
   } finally {
     removeBusy.value = false
+  }
+}
+
+async function revokeDevice(device: AdminDevice) {
+  const ok = await confirm(
+    'Revoke this remembered browser?',
+    'Next time you log in from that browser, you will need an authenticator code again.',
+    'Revoke',
+  )
+  if (!ok) {
+    return
+  }
+  revokingDeviceId.value = device.id
+  try {
+    await api.forgetMyDevice(device.id)
+    devices.value = devices.value.filter((item) => item.id !== device.id)
+    notify('Remembered browser revoked.')
+  } catch (e) {
+    notify(errorMessage(e), 'error')
+  } finally {
+    revokingDeviceId.value = null
   }
 }
 </script>
@@ -103,6 +145,43 @@ async function removeTotp() {
       <div v-if="enrolling" class="mt-4 rounded-lg border border-slate-200 p-4 dark:border-slate-700">
         <AuthenticatorSetup cancellable @done="enrolled" @cancel="enrolling = false" />
       </div>
+    </section>
+
+    <section :class="section">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold">Remembered browsers</h2>
+          <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Browsers where you ticked “Remember this device” so they don't ask for an authenticator code on every login.
+          </p>
+        </div>
+        <UiButton v-if="!devicesLoading" size="sm" @click="loadDevices">Refresh</UiButton>
+      </div>
+      <UiNotice v-if="devicesError" tone="error" class="mt-4">{{ devicesError }}</UiNotice>
+      <p v-else-if="devicesLoading" class="mt-4 text-sm text-slate-500 dark:text-slate-400">Loading…</p>
+      <ul v-else-if="devices.length" class="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+        <li v-for="device in devices" :key="device.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+          <div class="min-w-0">
+            <p class="font-mono text-xs font-medium text-slate-800 dark:text-slate-100">
+              {{ device.last_used_from || 'Unknown IP' }}
+            </p>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Last used {{ ago(device.last_used_at) }} · Expires {{ day(device.expires_at) }}
+            </p>
+          </div>
+          <UiButton
+            size="sm"
+            variant="danger"
+            :loading="revokingDeviceId === device.id"
+            @click="revokeDevice(device)"
+          >
+            Revoke
+          </UiButton>
+        </li>
+      </ul>
+      <p v-else class="mt-4 text-sm text-slate-500 dark:text-slate-400">
+        {{ session.me?.totp ? 'No remembered browsers right now.' : 'Turn on an authenticator app above before remembering browsers.' }}
+      </p>
     </section>
 
     <section :class="section">

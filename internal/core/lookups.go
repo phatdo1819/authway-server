@@ -2,7 +2,8 @@ package core
 
 import (
 	"context"
-	"math/rand/v2"
+	"crypto/rand"
+	"encoding/binary"
 	"net/netip"
 	"sync"
 	"time"
@@ -238,7 +239,11 @@ func (s *Service) lookUpName(ctx context.Context, task lookupTask) ([]names.Addr
 	}
 	var all []names.Address
 	for _, ipv6 := range versions {
-		query, err := names.Query(uint16(rand.Uint32()), task.key.name, ipv6)
+		var idBytes [2]byte
+		if _, err := rand.Read(idBytes[:]); err != nil {
+			return nil, false
+		}
+		query, err := names.Query(binary.BigEndian.Uint16(idBytes[:]), task.key.name, ipv6)
 		if err != nil {
 			return nil, false
 		}
@@ -248,7 +253,7 @@ func (s *Service) lookUpName(ctx context.Context, task lookupTask) ([]names.Addr
 			if err != nil {
 				continue
 			}
-			if addresses, ok := names.Looked(reply, task.key.name); ok {
+			if addresses, ok := names.LookedFor(reply, task.key.name, ipv6); ok {
 				all = append(all, addresses...)
 				answered = true
 				break

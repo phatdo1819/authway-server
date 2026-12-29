@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // The history lists as CSV, for a spreadsheet: every row that matches the filter, the times in UTC (ISO 8601), the
@@ -108,7 +109,7 @@ func safeCell(text string) string {
 	if text == "" {
 		return text
 	}
-	first := strings.TrimLeft(text, " ")
+	first := strings.TrimLeftFunc(text, unicode.IsSpace)
 	if text[0] < ' ' || text[0] == 0x7f || first != "" && strings.ContainsRune("=+-@|", rune(first[0])) {
 		return "'" + text
 	}

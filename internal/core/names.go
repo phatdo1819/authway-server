@@ -375,7 +375,8 @@ func (s *Service) Learn(address netip.Addr, reply []byte, routes bool) []byte {
 	if rewritten, ok := names.Rewrite(reply, change, routeList); ok {
 		return rewritten
 	}
-	return reply
+	// Never leak raw unrewritten upstream replies (HTTPS/SVCB hints or unmapped internet IPs).
+	return names.Refused(reply)
 }
 
 // internalName tells whether a name asked of DNS may open addresses inside the networks of a server: it's under one
@@ -610,6 +611,7 @@ func (s *Service) learnedLocked(id int64) ([]netip.Addr, map[string][]netip.Addr
 
 // pruneLearnedLocked closes the learned addresses whose time is up, at each Tick
 func (s *Service) pruneLearnedLocked(now time.Time) {
+	needApply := false
 	for id, entry := range s.learned {
 		var gone []network.Learned
 		for learnedAs, until := range entry.until {
@@ -642,7 +644,7 @@ func (s *Service) pruneLearnedLocked(now time.Time) {
 		if len(gone) > 0 {
 			if err := s.net.RemoveLearned(entry.iface, gone...); err != nil {
 				s.log.Error("can't close the expired addresses of names, applying the whole configuration", "error", err)
-				s.applyLocked()
+				needApply = true
 			}
 		}
 	}
@@ -667,8 +669,12 @@ func (s *Service) pruneLearnedLocked(now time.Time) {
 		s.namesChanged = true
 		if err := s.net.RemoveStandIns(gone...); err != nil {
 			s.log.Error("can't remove the stand-in addresses no longer used, applying the whole configuration", "error", err)
-			s.applyLocked()
+			needApply = true
 		}
+	}
+	// Call applyLocked only after finishing all map iterations because applyLocked temporarily releases s.mu.
+	if needApply {
+		s.applyLocked()
 	}
 }
 
@@ -775,14 +781,18 @@ func (s *Service) closeLearnedLocked(server *store.Server, peer *store.Peer, clo
 	if len(closed) == 0 {
 		return
 	}
+	peerName := peer.Name
+	addrs := addressesOf(server, peer.Address)
+	s.mu.Unlock()
 	var err error
 	if len(closed) > maxClosedOneByOne {
-		err = s.net.ForgetLearned(addressesOf(server, peer.Address)...)
+		err = s.net.ForgetLearned(addrs...)
 	} else {
 		err = s.net.ForgetLearnedTo(closed...)
 	}
+	s.mu.Lock()
 	if err != nil {
-		s.log.Warn("can't close the connections of a peer to the addresses of its names", "peer", peer.Name, "error", err)
+		s.log.Warn("can't close the connections of a peer to the addresses of its names", "peer", peerName, "error", err)
 	}
 }
 

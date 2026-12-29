@@ -236,7 +236,7 @@ func (s *Service) Login(address netip.Addr, host string, request LoginRequest) A
 		} else {
 			valid = secret.VerifyPassword(request.Password, hash)
 		}
-	} else if !user.FromDirectory() {
+	} else {
 		secret.SpendCheck(request.Password)
 	}
 	var counter uint64

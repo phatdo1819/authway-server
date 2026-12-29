@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -17,6 +18,13 @@ import (
 
 // ExchangeTimeout is how long a DNS server has to answer, before the next one is asked.
 const ExchangeTimeout = 3 * time.Second
+
+var udpBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 65535)
+		return &buf
+	},
+}
 
 // Exchange sends a query to a DNS server and reads its reply, over UDP or TCP.
 func Exchange(ctx context.Context, server netip.AddrPort, query []byte, tcp bool) ([]byte, error) {
@@ -51,7 +59,9 @@ func Exchange(ctx context.Context, server netip.AddrPort, query []byte, tcp bool
 	if _, err := conn.Write(query); err != nil {
 		return nil, err
 	}
-	buffer := make([]byte, 65535)
+	bufPtr := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bufPtr)
+	buffer := *bufPtr
 	for {
 		// another packet on the port: ignored, until the reply or the deadline
 		n, err := conn.Read(buffer)
@@ -74,9 +84,29 @@ func Ask(ctx context.Context, server netip.AddrPort, query []byte) ([]byte, erro
 	return reply, err
 }
 
-// replies tells whether a message is a reply with the ID of a query
+// replies tells whether a message is a reply matching the ID and question section of a query
 func replies(reply, query []byte) bool {
-	return len(reply) >= 12 && len(query) >= 2 && reply[2]&0x80 != 0 && reply[0] == query[0] && reply[1] == query[1]
+	if len(reply) < 12 || len(query) < 12 || reply[2]&0x80 == 0 || reply[0] != query[0] || reply[1] != query[1] {
+		return false
+	}
+	var qParser, rParser dnsmessage.Parser
+	if _, err := qParser.Start(query); err != nil {
+		return true
+	}
+	qQuestions, err := qParser.AllQuestions()
+	if err != nil || len(qQuestions) != 1 {
+		return true
+	}
+	if _, err := rParser.Start(reply); err != nil {
+		return false
+	}
+	rQuestions, err := rParser.AllQuestions()
+	if err != nil || len(rQuestions) != 1 {
+		return false
+	}
+	return rQuestions[0].Type == qQuestions[0].Type &&
+		rQuestions[0].Class == qQuestions[0].Class &&
+		normal(rQuestions[0].Name.String()) == normal(qQuestions[0].Name.String())
 }
 
 // ReadMessage reads a DNS message of a TCP connection: its length on 2 bytes, then the message.
@@ -131,6 +161,19 @@ func Query(id uint16, name string, ipv6 bool) ([]byte, error) {
 // doesn't exist or has none of the type asked. false when the DNS server couldn't answer (SERVFAIL, REFUSED...), or
 // the reply isn't one for that name.
 func Looked(reply []byte, name string) ([]Address, bool) {
+	return looked(reply, name, 0)
+}
+
+// LookedFor verifies that the reply matches the requested name, class IN, and record type (A or AAAA).
+func LookedFor(reply []byte, name string, ipv6 bool) ([]Address, bool) {
+	recordType := dnsmessage.TypeA
+	if ipv6 {
+		recordType = dnsmessage.TypeAAAA
+	}
+	return looked(reply, name, recordType)
+}
+
+func looked(reply []byte, name string, wantType dnsmessage.Type) ([]Address, bool) {
 	var parser dnsmessage.Parser
 	header, err := parser.Start(reply)
 	if err != nil || !header.Response {
@@ -138,6 +181,12 @@ func Looked(reply []byte, name string) ([]Address, bool) {
 	}
 	questions, err := parser.AllQuestions()
 	if err != nil || len(questions) != 1 || normal(questions[0].Name.String()) != normal(name) {
+		return nil, false
+	}
+	if questions[0].Class != dnsmessage.ClassINET {
+		return nil, false
+	}
+	if wantType != 0 && questions[0].Type != wantType {
 		return nil, false
 	}
 	switch header.RCode {

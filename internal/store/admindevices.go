@@ -53,6 +53,30 @@ func (t *Tx) DeleteAdminDevice(id int64) error {
 	return err
 }
 
+// ListAdminDevices returns all remembered devices of an administrator, newest first.
+func (t *Tx) ListAdminDevices(adminID int64) ([]AdminDevice, error) {
+	rows, err := t.q.Query(`SELECT id, admin_id, token_hash, bound, created_at, expires_at, last_used_at, last_used_from
+		FROM admin_devices WHERE admin_id = ? ORDER BY last_used_at DESC, id DESC`, adminID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []AdminDevice
+	for rows.Next() {
+		var d AdminDevice
+		if err := rows.Scan(&d.ID, &d.AdminID, &d.TokenHash, &d.Bound, &d.CreatedAt, &d.ExpiresAt, &d.LastUsedAt, &d.LastUsedFrom); err != nil {
+			return nil, err
+		}
+		list = append(list, d)
+	}
+	return list, rows.Err()
+}
+
+// DeleteAdminDeviceFor deletes a single remembered device scoped to adminID.
+func (t *Tx) DeleteAdminDeviceFor(adminID, id int64) error {
+	return changed(t.q.Exec("DELETE FROM admin_devices WHERE id = ? AND admin_id = ?", id, adminID))
+}
+
 // CountAdminDevices returns how many devices an administrator has remembered.
 func (t *Tx) CountAdminDevices(adminID int64) (int, error) {
 	var count int

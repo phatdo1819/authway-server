@@ -207,6 +207,9 @@ func (System) DeleteRoute(entry Entry) error {
 		args = append(args, "via", entry.Gateway.String())
 	}
 	if entry.Dev != "" {
+		if !interfaceName.MatchString(entry.Dev) {
+			return fmt.Errorf("the interface %q", entry.Dev)
+		}
 		args = append(args, "dev", entry.Dev)
 	}
 	_, err := command("", "ip", args...)

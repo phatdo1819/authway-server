@@ -546,6 +546,14 @@ export interface AdminAccount {
   updated_by: string
 }
 
+export interface AdminDevice {
+  id: number
+  created_at: number
+  expires_at: number
+  last_used_at: number
+  last_used_from: string
+}
+
 export interface AdminInput {
   username: string
   full_name: string
@@ -745,11 +753,15 @@ export const api = {
     json<{ username: string; role: Role; setup: SetupStep }>('POST', '/login', { username, password, otp, remember }),
   logout: () => json('POST', '/logout'),
   me: () => json<Me>('GET', '/me'),
+  myDevices: () => json<AdminDevice[]>('GET', '/me/devices'),
+  forgetMyDevice: (id: number) => json('DELETE', `/me/devices/${id}`),
   startTotp: (password: string) => json<TotpSetup>('POST', '/me/totp', { password }),
   confirmTotp: (code: string) => json('PUT', '/me/totp', { code }),
   removeMyTotp: (password: string) => json('DELETE', '/me/totp', { password }),
 
   admins: () => json<AdminAccount[]>('GET', '/admins'),
+  adminDevices: (id: number) => json<AdminDevice[]>('GET', `/admins/${id}/devices`),
+  forgetAdminDevice: (id: number, deviceId: number) => json('DELETE', `/admins/${id}/devices/${deviceId}`),
   createAdmin: (input: AdminInput) => json<AdminAccount>('POST', '/admins', input),
   updateAdmin: (id: number, input: AdminInput) => json<AdminAccount>('PUT', `/admins/${id}`, input),
   deleteAdmin: (id: number) => json('DELETE', `/admins/${id}`),

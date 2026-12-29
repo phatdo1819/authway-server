@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/phatdo1819/authway-server/internal/secret"
 	"github.com/phatdo1819/authway-server/internal/store"
 )
 
@@ -154,29 +153,48 @@ func (s *Service) Import(by Actor, input ImportInput) (*ImportResult, error) {
 	if _, err := s.sameAdminLocked(actor, generation, ""); err != nil {
 		return nil, err
 	}
-	// another administrator may have added or deleted a user meanwhile: checked again
-	if plan, err = s.planImportLocked(lines, input.SkipExisting); err != nil {
-		return nil, err
-	}
-	if plan.invalid > 0 {
-		return plan.result(), nil
-	}
+	// another administrator may have added or deleted a user meanwhile: checked again.
+	// If any previously skipped row now needs hashing, release s.mu to run Argon2id via hashShared.
 	var added []ImportRow
-	for index, row := range plan.rows {
-		if row.Skipped {
-			continue
+	for attempt := 0; attempt < 4; attempt++ {
+		if plan, err = s.planImportLocked(lines, input.SkipExisting); err != nil {
+			return nil, err
 		}
-		key := strings.ToLower(row.Username)
-		if _, ok := hashes[key]; !ok {
-			// skipped at the first check, deleted since: added now. With mu held, so not in the turn of the hashes
-			// of the web UI (see hashShared): rare, and one hash at most for each row
-			hash, err := secret.HashPassword(passwordOf(index, row))
-			if err != nil {
-				return nil, err
+		if plan.invalid > 0 {
+			return plan.result(), nil
+		}
+		type missingHash struct {
+			key      string
+			password string
+		}
+		var missing []missingHash
+		added = added[:0]
+		for index, row := range plan.rows {
+			if row.Skipped {
+				continue
 			}
-			hashes[key] = hash
+			key := strings.ToLower(row.Username)
+			if _, ok := hashes[key]; !ok {
+				missing = append(missing, missingHash{key: key, password: passwordOf(index, row)})
+			}
+			added = append(added, row)
 		}
-		added = append(added, row)
+		if len(missing) == 0 {
+			break
+		}
+		if attempt == 3 {
+			return nil, &RefusedError{Code: "concurrent_change"}
+		}
+		s.mu.Unlock()
+		for _, item := range missing {
+			hash, hashErr := hashShared(item.password)
+			if hashErr != nil {
+				s.mu.Lock()
+				return nil, hashErr
+			}
+			hashes[item.key] = hash
+		}
+		s.mu.Lock()
 	}
 	if len(added) > 0 {
 		now := s.now().Unix()

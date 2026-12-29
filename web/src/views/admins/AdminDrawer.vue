@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { api, ApiError, type AdminAccount, type AdminInput, type Role } from '../../api'
+import { api, ApiError, type AdminAccount, type AdminDevice, type AdminInput, type Role } from '../../api'
 import ConflictNotice from '../../components/ConflictNotice.vue'
 import UiButton from '../../components/UiButton.vue'
 import UiDrawer from '../../components/UiDrawer.vue'
@@ -10,7 +10,7 @@ import UiNotice from '../../components/UiNotice.vue'
 import UiSelect from '../../components/UiSelect.vue'
 import UiToggle from '../../components/UiToggle.vue'
 import { useEditGuard } from '../../conflict'
-import { errorMessage, fieldMessage, generatePassword, policyText, roles } from '../../format'
+import { ago, day, errorMessage, fieldMessage, generatePassword, policyText, roles } from '../../format'
 import { notify, session } from '../../state'
 
 const props = defineProps<{ open: boolean; admin: AdminAccount | null }>()
@@ -20,6 +20,11 @@ const form = ref<AdminInput>({ username: '', full_name: '', role: 'operator', di
 const errors = ref<Record<string, string>>({})
 const error = ref('')
 const busy = ref(false)
+const devices = ref<AdminDevice[]>([])
+const devicesLoading = ref(false)
+const devicesError = ref('')
+const revokingDeviceId = ref<number | null>(null)
+let deviceLoadToken = 0
 const own = computed(() => props.admin !== null && props.admin.id === session.me?.id)
 const roleDescription = computed(() => roles.find((role) => role.value === form.value.role)?.description ?? '')
 // another administrator saving this account meanwhile
@@ -33,7 +38,11 @@ const conflict = guard.conflict
 watch(
   () => props.open,
   (open) => {
+    deviceLoadToken++
     if (!open) {
+      devices.value = []
+      devicesError.value = ''
+      devicesLoading.value = false
       return
     }
     errors.value = {}
@@ -43,8 +52,48 @@ watch(
     form.value = admin
       ? { username: admin.username, full_name: admin.full_name, role: admin.role, disabled: admin.disabled }
       : { username: '', full_name: '', role: 'operator', disabled: false, password: generatePassword(session.me?.password_policy, true) }
+    devices.value = []
+    devicesError.value = ''
+    if (admin) {
+      void loadDevices(admin.id, deviceLoadToken)
+    }
   },
 )
+
+async function loadDevices(adminId: number, token: number) {
+  devicesLoading.value = true
+  try {
+    const list = await api.adminDevices(adminId)
+    if (token !== deviceLoadToken) {
+      return
+    }
+    devices.value = list
+  } catch (e) {
+    if (token === deviceLoadToken) {
+      devicesError.value = errorMessage(e)
+    }
+  } finally {
+    if (token === deviceLoadToken) {
+      devicesLoading.value = false
+    }
+  }
+}
+
+async function revokeDevice(device: AdminDevice) {
+  if (!props.admin) {
+    return
+  }
+  revokingDeviceId.value = device.id
+  try {
+    await api.forgetAdminDevice(props.admin.id, device.id)
+    devices.value = devices.value.filter((item) => item.id !== device.id)
+    notify('Remembered browser revoked.')
+  } catch (e) {
+    notify(errorMessage(e), 'error')
+  } finally {
+    revokingDeviceId.value = null
+  }
+}
 
 function regenerate() {
   form.value.password = generatePassword(session.me?.password_policy, true)
@@ -141,6 +190,29 @@ const roleOptions = roles.map((role) => ({ value: role.value, label: role.label 
         label="Disabled"
         help="The administrator is logged out now and can't log in again."
       />
+      <div v-if="admin && (devicesLoading || devicesError || devices.length)" class="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+        <p class="text-sm font-medium text-slate-900 dark:text-slate-100">Remembered browsers</p>
+        <UiNotice v-if="devicesError" tone="error">{{ devicesError }}</UiNotice>
+        <p v-else-if="devicesLoading" class="text-xs text-slate-500 dark:text-slate-400">Loading remembered browsers…</p>
+        <ul v-else class="divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+          <li v-for="device in devices" :key="device.id" class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+            <div class="min-w-0">
+              <p class="font-mono font-medium text-slate-800 dark:text-slate-100">{{ device.last_used_from || 'Unknown IP' }}</p>
+              <p class="text-slate-500 dark:text-slate-400">
+                Last used {{ ago(device.last_used_at) }} · Expires {{ day(device.expires_at) }}
+              </p>
+            </div>
+            <UiButton
+              size="sm"
+              variant="danger"
+              :loading="revokingDeviceId === device.id"
+              @click="revokeDevice(device)"
+            >
+              Revoke
+            </UiButton>
+          </li>
+        </ul>
+      </div>
       <UiNotice v-if="error" tone="error">{{ error }}</UiNotice>
     </form>
     <template #footer>

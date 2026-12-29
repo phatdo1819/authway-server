@@ -46,8 +46,16 @@ async function submit() {
       router.replace({ name: 'setup' })
       return
     }
-    const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') && !route.query.next.startsWith('//') ? route.query.next : '/servers'
-    router.replace(next)
+    const rawNext = typeof route.query.next === 'string' ? route.query.next : ''
+    const safeNext =
+      rawNext.startsWith('/') &&
+      !rawNext.startsWith('//') &&
+      !rawNext.startsWith('/\\') &&
+      !/[\x00-\x1f\x7f]/.test(rawNext) &&
+      router.resolve(rawNext).matched.length > 0
+        ? rawNext
+        : '/servers'
+    router.replace(safeNext)
   } catch (e) {
     if (e instanceof ApiError && e.code === 'otp_required') {
       needsCode.value = true

@@ -13,6 +13,9 @@ const (
 // (the loop of the sessions, or the lock of the service), database, configuration (not applied), tunnels (not read).
 // Empty: healthy. It says nothing more: anybody who reaches the web UI can ask.
 func (s *Service) Health() []string {
+	// Serialize concurrent /healthz probes so floods cannot pile up goroutines spinning on s.mu.
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
 	// a lock held for good is the worst case: don't wait for it with the others
 	deadline := time.Now().Add(healthWait)
 	for !s.mu.TryLock() {

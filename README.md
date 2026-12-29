@@ -71,8 +71,9 @@ The screenshots show a demo: the users, peers, addresses and host figures are ma
 - A web UI for the users, the peers, who is logged in, the connection history, flow logs of which addresses and ports
   each peer reached, the alerts, every change made, and a System page that checks the host. Users in bulk from a CSV file, and two administrators can edit at once without
   undoing each other's changes.
-- Administrators with roles and authenticator apps, a password policy, backups encrypted with a passphrase, and the
-  keys and secrets in the database encrypted with a key kept apart from it.
+- Administrators with roles, authenticator apps, remembered-browser management, a password policy, backups encrypted
+  with a passphrase, and keys and secrets in the database encrypted with a key kept apart from it (via Docker secret
+  `secrets-key`).
 
 All of it: [Features](docs/features.md).
 
@@ -87,8 +88,19 @@ sudo ./install.sh
 ```
 
 The script installs Docker when it's missing, asks for the address of the host in your local network and for its
-public name or IP address, builds and starts Authway Server, and prints the first administrator and its password.
+public name or IP address, builds and starts Authway Server, and stores the first administrator and its password in
+`data/first-admin-password` (printed during interactive setup, or written only to that `0600` file with `--yes`).
 Then open `https://<the address of the host>:8443` and follow the [First steps](docs/first-steps.md).
+
+If you deploy manually with `docker compose` instead of `install.sh`, keep these defaults in mind:
+
+- **Web UI binding**: `compose.yaml` binds the web UI to `127.0.0.1:8443` by default so Docker does not expose it
+  externally; set `AUTHWAY_UI_ADDRESS` in `.env` to reach it from your LAN.
+- **Database secrets & routed servers**: prefer `compose.secrets.yaml` (`secrets-key`) over `AUTHWAY_SECRETS_KEY` in
+  `.env`. When enabling `compose.host-routes.yaml`, you can pin `AUTHWAY_ROUTE_BRIDGES` and `AUTHWAY_ROUTE_VIA` in
+  `.env` to restrict container next-hops.
+- **Pinned builds**: run `./scripts/pin-images.sh` when refreshing the multi-arch base image SHA-256 digests in
+  `Dockerfile`.
 
 ## Upgrade and go back
 
@@ -102,6 +114,21 @@ Before an upgrade the script copies the database and keeps the version that ran.
 schema of the database, it copies the database again before changing it, and the version of before can't open it
 any more: `--rollback` then puts the copy back, and keeps the newer database aside. Details:
 [Upgrade](docs/install.md#upgrade).
+
+## Reset an administrator password or MFA
+
+If an administrator forgets their password or loses their authenticator app, another Administrator can reset them in
+the web UI under **Administrators** (**New password** or **Remove authenticator**). If every administrator is locked
+out, run one of these on the Docker host:
+
+```sh
+docker exec authway-server authway-server reset-admin-password [username]
+docker exec authway-server authway-server reset-admin-mfa [username]
+```
+
+`reset-admin-password` prints a new temporary password once and requires changing it at the next login; `reset-admin-mfa`
+removes the authenticator so the next login asks only for a password (or prompts to set up a new one if MFA is
+required). Without `username`, both commands target the first Administrator account.
 
 ## Documentation
 

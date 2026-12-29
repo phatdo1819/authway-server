@@ -93,7 +93,7 @@ func TestRedirect(t *testing.T) {
 	rules := Ruleset(state)
 	for _, want := range []string{
 		"type nat hook prerouting priority dstnat; policy accept;",
-		`iifname "wg0" ip saddr != @wg0_sessions udp dport 53 limit rate 100/second redirect to :8153`,
+		`iifname "wg0" ip saddr != @wg0_sessions udp dport 53 meter wg0_dns_limit { ip saddr limit rate 20/second } redirect to :8153`,
 		`iifname "wg0" ip saddr != @wg0_sessions tcp dport 80 redirect to :8180`,
 		`iifname "wg0" ip daddr 10.8.0.1 tcp dport 8180 accept`,
 		`iifname "wg0" ip daddr 10.8.0.1 udp dport 8153 accept`,
@@ -325,7 +325,7 @@ func TestRulesetIPv6(t *testing.T) {
 		`iifname "wg0" ip6 daddr fd00:1:2:3::1 tcp dport 8181 accept`,
 		`iifname "wg0" ip6 daddr fd00:1:2:3::1 tcp dport 8180 accept`,
 		`iifname "wg0" ip6 daddr fd00:1:2:3::1 udp dport 8153 accept`,
-		`iifname "wg0" ip6 saddr != @wg0_sessions6 udp dport 53 limit rate 100/second redirect to :8153`,
+		`iifname "wg0" ip6 saddr != @wg0_sessions6 udp dport 53 meter wg0_dns_limit6 { ip6 saddr limit rate 20/second } redirect to :8153`,
 		`iifname "wg0" ip6 saddr != @wg0_sessions6 tcp dport 80 redirect to :8180`,
 		`ip6 saddr fd00:1:2:3::/64 oifname != "wg*" masquerade`,
 	} {
@@ -513,7 +513,7 @@ func TestNames(t *testing.T) {
 		// without a login: always
 		`iifname "wg1" ip saddr { 10.9.0.2 } ip daddr 10.9.0.1 meta l4proto { tcp, udp } th dport 8154 accept`,
 		"meta l4proto tcp reject with tcp reset",
-		`iifname "wg0" ip saddr != @wg0_sessions udp dport 53 limit rate 100/second redirect to :8153`,
+		`iifname "wg0" ip saddr != @wg0_sessions udp dport 53 meter wg0_dns_limit { ip saddr limit rate 20/second } redirect to :8153`,
 		`iifname "wg0" ip saddr { 10.8.0.2, 10.8.0.5 } ip saddr @wg0_sessions udp dport 53 redirect to :8154`,
 		`iifname "wg0" ip saddr { 10.8.0.2, 10.8.0.5 } ip saddr @wg0_sessions tcp dport 53 redirect to :8154`,
 		`iifname "wg0" ip6 saddr { fd00:1::2, fd00:1::5 } ip6 saddr @wg0_sessions6 udp dport 53 redirect to :8154`,

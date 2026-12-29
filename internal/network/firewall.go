@@ -11,9 +11,9 @@ import (
 // rules of the tunnels; Docker keeps its own tables, which this one never touches.
 const Table = "authway"
 
-// DNSRate is the number of DNS queries a second redirected for each server and each IP version before the login;
+// DNSRate is the number of DNS queries a second redirected per unauthenticated source IP before login;
 // the others are rejected like any other traffic of a peer that isn't logged in.
-const DNSRate = 100
+const DNSRate = 20
 
 // SessionSet is the set of the IPv4 addresses of the peers logged in on an interface, SessionSet6 of their IPv6
 // addresses. A gated server has both, with an IPv6 network or not: the gate holds for both versions.
@@ -332,13 +332,23 @@ func Ruleset(state State) string {
 			if !server.Gated || !server.Redirect {
 				continue
 			}
-			unauthorized := []string{fmt.Sprintf("iifname %q ip saddr != @%s", server.Interface, SessionSet(server.Interface))}
+			type unauthRule struct {
+				match string
+				meter string
+			}
+			unauthorized := []unauthRule{{
+				match: fmt.Sprintf("iifname %q ip saddr != @%s", server.Interface, SessionSet(server.Interface)),
+				meter: fmt.Sprintf("meter %s_dns_limit { ip saddr limit rate %d/second }", server.Interface, DNSRate),
+			}}
 			if server.IPv6() {
-				unauthorized = append(unauthorized, fmt.Sprintf("iifname %q ip6 saddr != @%s", server.Interface, SessionSet6(server.Interface)))
+				unauthorized = append(unauthorized, unauthRule{
+					match: fmt.Sprintf("iifname %q ip6 saddr != @%s", server.Interface, SessionSet6(server.Interface)),
+					meter: fmt.Sprintf("meter %s_dns_limit6 { ip6 saddr limit rate %d/second }", server.Interface, DNSRate),
+				})
 			}
 			for _, unauth := range unauthorized {
-				line(2, "%s udp dport 53 limit rate %d/second redirect to :%d", unauth, DNSRate, state.DNSPort)
-				line(2, "%s tcp dport 80 redirect to :%d", unauth, state.RedirectPort)
+				line(2, "%s udp dport 53 %s redirect to :%d", unauth.match, unauth.meter, state.DNSPort)
+				line(2, "%s tcp dport 80 redirect to :%d", unauth.match, state.RedirectPort)
 			}
 		}
 		for _, server := range state.Servers {
@@ -416,20 +426,13 @@ func Ruleset(state State) string {
 						line(2, `iifname != "wg*" oifname %q ct direction original %s daddr %s %s saddr { %s } accept`,
 							server.Interface, family.name, address, family.name, networks)
 					}
-					// the ports of a rule are for the connections the peer starts: what it reaches can start some to it
-					for _, rule := range portRules(peer, family) {
-						line(2, `iifname != "wg*" oifname %q ct direction original %s daddr %s %s saddr %s accept`,
-							server.Interface, family.name, address, family.name, rule.Prefix.Masked())
-					}
+					// Least privilege: port-restricted access rules only allow outbound connections from the peer
+					// (and their established/related replies); they do not allow arbitrary-port inbound initiation.
 				}
-				// and from the addresses its names had
+				// and from unrestricted learned-name addresses
 				if namePeers(server, family.ipv6) != "" {
 					line(2, `iifname != "wg*" oifname %q ct direction original %s daddr . %s saddr @%s accept`,
 						server.Interface, family.name, family.name, LearnedSet(server.Interface, family.ipv6))
-					for _, ports := range namePorts(server) {
-						line(2, `iifname != "wg*" oifname %q ct direction original %s daddr . %s saddr @%s accept`,
-							server.Interface, family.name, family.name, LearnedPortsSet(server.Interface, family.ipv6, ports.String()))
-					}
 				}
 				if peers := addresses(limited, family.ipv6); peers != "" {
 					line(2, "oifname %q ct direction original %s daddr { %s } drop", server.Interface, family.name, peers)

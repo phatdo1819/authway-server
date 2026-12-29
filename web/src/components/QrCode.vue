@@ -6,8 +6,26 @@ import { ref, watchEffect } from 'vue'
 const props = defineProps<{ text: string; label: string }>()
 const source = ref('')
 
-watchEffect(async () => {
-  source.value = await QRCode.toDataURL(props.text, { margin: 1, width: 280, errorCorrectionLevel: 'M' })
+watchEffect((onCleanup) => {
+  let cancelled = false
+  onCleanup(() => {
+    cancelled = true
+  })
+  if (!props.text) {
+    source.value = ''
+    return
+  }
+  QRCode.toDataURL(props.text, { margin: 1, width: 280, errorCorrectionLevel: 'M' })
+    .then((url) => {
+      if (!cancelled) {
+        source.value = url
+      }
+    })
+    .catch(() => {
+      if (!cancelled) {
+        source.value = ''
+      }
+    })
 })
 </script>
 

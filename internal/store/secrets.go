@@ -98,7 +98,9 @@ func (s *secrets) seal(value, column string) string {
 		return value
 	}
 	nonce := make([]byte, s.aead.NonceSize())
-	rand.Read(nonce)
+	if _, err := rand.Read(nonce); err != nil {
+		panic("authway-server: crypto/rand failed: " + err.Error())
+	}
 	return sealedPrefix + base64.RawStdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(value), []byte(column)))
 }
 

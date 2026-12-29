@@ -39,6 +39,12 @@ function remove(index: number) {
 function rowLabel(row: AccessRow, index: number) {
   return row.target.trim() || `rule ${index + 1}`
 }
+const hasDomainRules = computed(() =>
+  model.value.some((row) => {
+    const t = row.target.trim()
+    return t !== '' && /[a-zA-Z]/.test(t) && !t.includes(':')
+  }),
+)
 const fieldClass =
   'block rounded-md border bg-white px-3 py-2 text-sm shadow-sm outline-none focus:ring-2 disabled:bg-slate-100 disabled:text-slate-500 dark:bg-slate-900 dark:disabled:bg-slate-800'
 function borderOf(bad: boolean) {
@@ -111,5 +117,8 @@ function borderOf(bad: boolean) {
     </button>
     <p v-if="message" class="mt-1.5 text-sm text-rose-700 dark:text-rose-400">{{ message }}</p>
     <p v-else-if="helper" class="mt-1.5 text-sm text-slate-500 dark:text-slate-400">{{ helper }}</p>
+    <p v-if="hasDomainRules" class="mt-1.5 text-xs text-amber-700 dark:text-amber-400">
+      Tip: Configure <strong>Settings &rarr; Internal domains</strong> so external domain rules cannot open internal server networks.
+    </p>
   </fieldset>
 </template>

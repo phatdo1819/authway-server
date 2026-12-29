@@ -173,7 +173,15 @@ type Options struct {
 }
 
 type Service struct {
-	mu      sync.Mutex
+	mu       sync.Mutex
+	healthMu sync.Mutex
+	// applyMu serializes blocking OS/network mutations (nft, ip, hostroute I/O) outside s.mu.
+	// Lock order: never acquire applyMu while holding s.mu; always unlock s.mu before locking applyMu.
+	applyMu      sync.Mutex
+	applySeq     uint64
+	applyApplied uint64
+	hostSeq      uint64
+	hostApplied  uint64
 	db      *store.Store
 	net     network.Network
 	log     *slog.Logger
@@ -202,8 +210,9 @@ type Service struct {
 	// the periods of the authenticator codes already used, by user: a code works only once
 	usedCodes map[int64]map[uint64]time.Time
 	// the same for the administrators, and the authenticators they are setting up
-	usedAdminCodes map[int64]map[uint64]time.Time
-	pendingTOTP    map[int64]pendingSecret
+	usedAdminCodes    map[int64]map[uint64]time.Time
+	pendingTOTP       map[int64]pendingSecret
+	totpCheckFailures map[int64][]time.Time
 	// counts the restores: a login checked before one doesn't open a session after it
 	generation uint64
 	// the challenges given to the devices, and the latest alert of each peer for another device
@@ -298,7 +307,8 @@ func New(db *store.Store, net network.Network, opts Options) (*Service, error) {
 		learned:        map[int64]*learnedPeer{},
 		standIns:       map[netip.Addr]*standIn{},
 		standInOf:      map[netip.Addr]netip.Addr{},
-		standInShares:  map[int64]*standInShare{},
+		standInShares:     map[int64]*standInShare{},
+		totpCheckFailures: map[int64][]time.Time{},
 		lookups:        map[lookupKey]*lookup{},
 		lookupWake:     make(chan struct{}, 1),
 		flows:          newFlowRecorder(),
@@ -365,30 +375,47 @@ func (s *Service) applyLocked() {
 	if len(s.learned) > 0 {
 		s.namesChanged = true
 	}
-	state, err := s.stateLocked()
-	if err == nil {
-		err = s.net.Apply(state)
-	}
-	warning := ""
-	var applied *network.Warning
-	if errors.As(err, &applied) {
-		warning, err = applied.Error(), nil
-		if warning != s.applyWarning {
-			s.log.Warn("the configuration is applied, but some of it works less well", "warning", warning)
+	s.applySeq++
+	// Serialize net.Apply under applyMu and always re-read the newest state under s.mu before calling Apply,
+	// preventing stale snapshots from overwriting newer configuration changes out of order.
+	s.mu.Unlock()
+	s.applyMu.Lock()
+	s.mu.Lock()
+	for s.applyApplied != s.applySeq {
+		seq := s.applySeq
+		state, err := s.stateLocked()
+		if err == nil {
+			s.mu.Unlock()
+			err = s.net.Apply(state)
+			s.mu.Lock()
 		}
-	}
-	s.applyWarning = warning
-	if err != nil {
-		if s.applyError != err.Error() {
-			s.log.Error("can't apply the configuration", "error", err)
+		s.applyApplied = seq
+		if s.applySeq != seq {
+			continue
 		}
-		s.applyError = err.Error()
-		return
+		warning := ""
+		var applied *network.Warning
+		if errors.As(err, &applied) {
+			warning, err = applied.Error(), nil
+			if warning != s.applyWarning {
+				s.log.Warn("the configuration is applied, but some of it works less well", "warning", warning)
+			}
+		}
+		s.applyWarning = warning
+		if err != nil {
+			if s.applyError != err.Error() {
+				s.log.Error("can't apply the configuration", "error", err)
+			}
+			s.applyError = err.Error()
+		} else {
+			if s.applyError != "" {
+				s.log.Info("the configuration is applied again")
+			}
+			s.applyError = ""
+		}
+		break
 	}
-	if s.applyError != "" {
-		s.log.Info("the configuration is applied again")
-	}
-	s.applyError = ""
+	s.applyMu.Unlock()
 }
 
 func (s *Service) stateLocked() (network.State, error) {

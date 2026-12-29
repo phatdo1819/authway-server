@@ -225,8 +225,26 @@ func (l *limiter) allow(address netip.Addr, now time.Time) bool {
 			}
 		}
 	}
+	const maxLimiterBuckets = 10000
 	b, ok := l.buckets[address]
 	if !ok {
+		if len(l.buckets) >= maxLimiterBuckets {
+			var oldestKey netip.Addr
+			var oldestAt time.Time
+			first := true
+			for key, existing := range l.buckets {
+				if now.Sub(existing.at) > time.Minute {
+					delete(l.buckets, key)
+					continue
+				}
+				if first || existing.at.Before(oldestAt) {
+					oldestKey, oldestAt, first = key, existing.at, false
+				}
+			}
+			if len(l.buckets) >= maxLimiterBuckets && !first {
+				delete(l.buckets, oldestKey)
+			}
+		}
 		b = &bucket{tokens: l.burst, at: now}
 		l.buckets[address] = b
 	}

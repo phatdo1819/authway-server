@@ -147,8 +147,20 @@ async function runImport() {
   }
 }
 
+function escapeCsvCell(value: string): string {
+  const trimmed = value.replace(/^\s+/, '')
+  const safe = /^[=+\-@|]/.test(trimmed) || /^[\x00-\x1f\x7f]/.test(value) ? `'${value}` : value
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`
+  }
+  return safe
+}
+
 function passwordsFile() {
-  const rows = ['username,password', ...(result.value?.passwords ?? []).map((entry) => `${entry.username},${entry.password}`)]
+  const rows = [
+    'username,password',
+    ...(result.value?.passwords ?? []).map((entry) => `${escapeCsvCell(entry.username)},${escapeCsvCell(entry.password)}`),
+  ]
   download('authway-passwords.csv', rows.join('\r\n') + '\r\n', 'text/csv')
 }
 

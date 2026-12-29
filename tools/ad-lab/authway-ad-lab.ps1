@@ -126,7 +126,7 @@ function New-LabPassword {
     # easy to type at a VPN login: no look-alike characters, no characters that shells treat specially
     $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
     $limit = 256 - (256 % $alphabet.Length)
-    $random = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
+    $random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try {
         do {
             $chars = New-Object System.Text.StringBuilder
@@ -152,7 +152,7 @@ function Get-LabState {
     New-Item -ItemType Directory -Path $LabDir -Force | Out-Null
     # it holds the lab password: only Administrators and SYSTEM can open it
     & icacls.exe $LabDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warn "Couldn't limit who can open $LabDir." }
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't limit who can open $LabDir (icacls exit $LASTEXITCODE)." }
     $state = [pscustomobject]@{
         Domain     = $DomainName
         Password   = New-LabPassword
@@ -441,7 +441,7 @@ function Install-LabCa {
         Write-Done 'already set up'
         return
     }
-    Install-AdcsCertificationAuthority -CAType EnterpriseRootCa -CACommonName $CaName -KeyLength 2048 `
+    Install-AdcsCertificationAuthority -CAType EnterpriseRootCa -CACommonName $CaName -KeyLength 4096 `
         -HashAlgorithmName SHA256 -ValidityPeriod Years -ValidityPeriodUnits 10 -Force | Out-Null
     Write-Done 'installed'
 }

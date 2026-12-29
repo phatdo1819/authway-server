@@ -119,13 +119,9 @@ func TestRulesWithPorts(t *testing.T) {
 		// a stand-in address of a name with ports: only for its ports
 		`iifname "wg0" ip saddr @wg0_sessions ip daddr 198.18.0.0/16 ip saddr . ip daddr @wg0_learned ct mark set 0x00415701 dnat ip to ip daddr map @stand_ins`,
 		`iifname "wg0" ip saddr @wg0_sessions ip daddr 198.18.0.0/16 ip saddr . ip daddr @`+smbSet+` tcp dport 445 ct mark set 0x00415701 dnat ip to ip daddr map @stand_ins`,
-		// from the networks of a routed server: what the rules reach, whatever the ports
+		// from the networks of a routed server: only unrestricted rules allow inbound initiation
 		`iifname != "wg*" oifname "wg0" ct direction original ip daddr 10.8.0.2 ip saddr { 192.168.1.20/32 } accept`,
-		`iifname != "wg*" oifname "wg0" ct direction original ip daddr 10.8.0.2 ip saddr 192.168.1.0/24 accept`,
-		`iifname != "wg*" oifname "wg0" ct direction original ip daddr 10.8.0.2 ip saddr 192.168.1.5/32 accept`,
 		`iifname != "wg*" oifname "wg0" ct direction original ip daddr . ip saddr @wg0_learned accept`,
-		`iifname != "wg*" oifname "wg0" ct direction original ip daddr . ip saddr @`+smbSet+` accept`,
-		`iifname != "wg*" oifname "wg0" ct direction original ip6 daddr fd00:1::2 ip6 saddr fd00:5::5/128 accept`,
 		// the chain of the server: the rules without ports, those with, the names, then the drops
 		"ip saddr 10.8.0.2 ip daddr { 192.168.1.20/32 } accept",
 		"ip saddr 10.8.0.2 ip daddr 192.168.1.0/24 tcp dport { 80, 443 } accept",
@@ -141,6 +137,17 @@ func TestRulesWithPorts(t *testing.T) {
 	)
 	if strings.Count(rules, "set "+smbSet+" {") != 1 {
 		t.Errorf("the set of the ports twice:\n%s", rules)
+	}
+	// port-restricted rules and port-restricted learned names do not open unsolicited inbound connections
+	for _, unwanted := range []string{
+		`ip daddr 10.8.0.2 ip saddr 192.168.1.0/24 accept`,
+		`ip daddr 10.8.0.2 ip saddr 192.168.1.5/32 accept`,
+		`ip daddr . ip saddr @` + smbSet + ` accept`,
+		`ip6 daddr fd00:1::2 ip6 saddr fd00:5::5/128 accept`,
+	} {
+		if strings.Contains(rules, unwanted) {
+			t.Errorf("port-restricted inbound rule must not be present: %q\n%s", unwanted, rules)
+		}
 	}
 	// an IPv4 rule never in the IPv6 rules, nor the other way
 	if strings.Contains(rules, "ip6 daddr 192.168") || strings.Contains(rules, "ip daddr fd00:5::5/") {

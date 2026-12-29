@@ -193,6 +193,7 @@ const eventKinds: Record<string, string> = {
   admin_password_changed: 'Administrator changed their password',
   admin_mfa_on: 'Administrator set up an authenticator',
   admin_mfa_removed: "Administrator's authenticator removed",
+  admin_device_revoked: 'Remembered administrator browser revoked',
   settings_changed: 'Settings changed',
   backup_made: 'Backup downloaded',
   backup_restored: 'Configuration restored',
@@ -243,6 +244,7 @@ const webKinds = new Set([
   'admin_password_changed',
   'admin_mfa_on',
   'admin_mfa_removed',
+  'admin_device_revoked',
   'settings_changed',
   'backup_made',
   'backup_restored',
@@ -288,6 +290,7 @@ export function eventTone(kind: string): 'red' | 'amber' | 'green' | 'gray' | 's
     case 'peer_keys':
     case 'device_revoked':
     case 'device_rejected':
+    case 'admin_device_revoked':
     case 'host_address_changed':
       return 'amber'
     case 'session_resumed':
