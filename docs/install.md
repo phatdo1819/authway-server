@@ -43,8 +43,10 @@ Then it:
    [The secrets in the database](good-to-know.md#data-backups-and-history)). An install that has the key in `.env`,
    `AUTHWAY_SECRETS_KEY`, keeps it there;
 5. builds the image;
-6. starts Authway Server, waits until it's healthy, and prints the first administrator, its password, the address of
-   the web UI with the fingerprint of its certificate, and what to do next.
+6. starts Authway Server, waits until it's healthy, and saves the first administrator and its password in
+   `data/first-admin-password` (printed during interactive setup; with `--yes`, only the file path is printed so the
+   password doesn't go to stdout), along with the address of the web UI, the fingerprint of its certificate, and what
+   to do next.
 
 To ask nothing, give the addresses, or let it find them:
 
@@ -67,7 +69,9 @@ sudo ./install.sh --yes --public-host vpn.example.com --ui-address 192.168.1.10
 | `-y`, `--yes` | Ask nothing. |
 
 Docker is installed with [its official script](https://get.docker.com) on Debian, Ubuntu, Raspberry Pi OS, Fedora,
-CentOS and RHEL, and from its repository for CentOS on Rocky Linux, AlmaLinux and Oracle Linux. Arch Linux, openSUSE
+CentOS and RHEL, and from its repository for CentOS on Rocky Linux, AlmaLinux and Oracle Linux (set
+`AUTHWAY_DOCKER_SCRIPT_SHA256` to verify the script checksum before running it, or install Docker yourself and pass
+`--no-docker-install`). Arch Linux, openSUSE
 and Alpine get the Docker of their own packages, not tested. On other systems, install Docker first, then run the
 script: it uses the Docker it finds, if recent enough.
 
@@ -95,12 +99,17 @@ The script only automates these steps:
 ```sh
 git clone https://github.com/phatdo1819/authway-server.git authway-server && cd authway-server
 sudo modprobe wireguard && echo wireguard | sudo tee /etc/modules-load.d/authway-server.conf
-printf '%s\n' AUTHWAY_PUBLIC_HOST=vpn.example.com AUTHWAY_UI_ADDRESS=192.168.1.10 TZ=Europe/Rome > .env
-echo "AUTHWAY_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)" >> .env && chmod 600 .env
+printf '%s\n' COMPOSE_FILE=compose.yaml:compose.secrets.yaml AUTHWAY_PUBLIC_HOST=vpn.example.com AUTHWAY_UI_ADDRESS=192.168.1.10 TZ=Europe/Rome > .env
+sudo sh -c 'umask 077; head -c 32 /dev/urandom | base64 > secrets-key'
+chmod 600 .env
 docker compose up -d --build
 sudo cat data/first-admin-password
 docker compose logs authway-server | grep sha256
 ```
+
+Without `AUTHWAY_UI_ADDRESS`, `compose.yaml` binds the web UI to `127.0.0.1:8443` by default. Keeping the database
+master key in `secrets-key` (`compose.secrets.yaml`) keeps it out of `docker inspect`; alternatively, you can put
+`AUTHWAY_SECRETS_KEY=...` directly in `.env`.
 
 The file has the first administrator and its random password. Only root can read it, it never goes in the log, and
 Authway Server deletes it once the password is changed:
@@ -167,8 +176,9 @@ again, with the same key.
 
 ### By hand
 
-`git pull && docker compose up -d --build`. Without `AUTHWAY_SECRETS_KEY` in `.env`, the secrets in the database stay
-unencrypted and the System page warns: add the key as in [Install by hand](#install-by-hand), then
+`git pull && docker compose up -d --build`. Without `secrets-key` (`compose.secrets.yaml`) or `AUTHWAY_SECRETS_KEY` in
+`.env`, the secrets in the database stay unencrypted and the System page warns: add the key as in
+[Install by hand](#install-by-hand), then
 `docker compose up -d`. To go back by hand after a schema change: stop Authway Server with
 `docker compose stop`, move the files `data/authway.db*` aside, copy `authway.db` from the newest
 `data/before-schema<N>-<date>` back into `data/`, and start the version of before.

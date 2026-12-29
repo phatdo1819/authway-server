@@ -381,7 +381,7 @@ export function generatePassword(policy: PasswordPolicy | undefined, admin = fal
   }
   for (let index = chars.length - 1; index > 0; index--) {
     const other = below(index + 1)
-    ;[chars[index], chars[other]] = [chars[other], chars[index]]
+      ;[chars[index], chars[other]] = [chars[other], chars[index]]
   }
   return chars.join('')
 }
@@ -406,7 +406,7 @@ const messages: Record<string, string> = {
   too_small: 'Must be at least as large as the IPv4 network, because every peer gets an address in both.',
   needs_ipv6: 'Set an IPv6 VPN network first. Without it, peers have no IPv6 address.',
   ipv6_off: 'IPv6 is turned off for Authway Server. Enable it as compose.yaml shows, then recreate the container.',
-  no_networks: 'Add at least one network for peers to reach. Only these networks are routed; internet traffic still uses NAT.',
+  no_networks: 'Add at least one network in “Networks peers can reach” above. Only those networks are routed; internet traffic still uses NAT.',
   has_peers: "Can't be changed while the server has peers, because their configuration files use the current addresses.",
   outside: "Not inside this server's networks or a VPN network.",
   names_only: 'This server has no networks, so enter only names, such as app.example.com.',

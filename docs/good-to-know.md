@@ -6,8 +6,9 @@
 
 - **Ports**: compose.yaml publishes the UDP ports 51820 to 51829, for 10 servers, and 8443 for the web UI. Change
   them there. A server whose port Docker publishes under another number has a **Public port** in its advanced
-  settings. Without `AUTHWAY_UI_ADDRESS`, the web UI is on every address of the host, and the rules of Docker come
-  before a firewall such as ufw.
+  settings. By default `compose.yaml` binds 8443 to `127.0.0.1` (fail-closed) unless `AUTHWAY_UI_ADDRESS` is set in
+  `.env`; binding `0.0.0.0` exposes the web UI on every address of the host, and Docker's NAT rules come before a
+  firewall such as ufw.
 - **The web UI is for your local network**: don't forward 8443 from the internet. To use your own certificate,
   replace `data/tls/cert.pem` and `data/tls/key.pem`: no restart needed.
 - **Behind a reverse proxy with HTTPS**: set `AUTHWAY_ADMIN_TLS=false` and `AUTHWAY_TRUSTED_PROXIES` to the address

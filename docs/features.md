@@ -113,7 +113,8 @@ server can add more:
   log in with an authenticator app too, and the settings can require it of everybody. A password given by someone
   else is changed at the first login.
 - **Remember this device**: an administrator who enters a code can tick it, and that browser then needs only the
-  password for 30 days (0 to 90 in Settings, 0 turns it off). A new password or authenticator ends it early.
+  password for 30 days (0 to 90 in Settings, 0 turns it off). A new password or authenticator ends it early, and
+  remembered browsers can be reviewed and revoked individually under **Your account** or **Administrators**.
 - **A password policy** for the users and the administrators: minimum length, lowercase, uppercase, digit, symbol,
   never the username.
 - **Two administrators at once**: a form saved over a change that another administrator made since it opened is
@@ -121,8 +122,9 @@ server can add more:
   touch, keeps yours, and asks which to keep where you both changed the same field.
 - **Backup and restore** of the whole configuration, in a file encrypted with a passphrase.
 - **The secrets in the database encrypted**: the private keys, the secrets of the authenticators and the password of
-  the Active Directory service account, with a key kept in `.env`, apart from the data folder. A copy of the database
-  without the key gives none of them.
+  the Active Directory service account, with a key kept apart from the data folder (via Docker secret `secrets-key` in
+  `compose.secrets.yaml`, or `AUTHWAY_SECRETS_KEY` in `.env`). A copy of the database without the key gives none of
+  them.
 - **HTTPS for the web UI** with a self-signed certificate made and renewed by itself, or your own.
 - **A locked-down container**: no right but `NET_ADMIN`, a read-only system, and nothing written outside `./data`. A
   health check shows in `docker ps`.

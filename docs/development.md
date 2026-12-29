@@ -27,3 +27,10 @@ of the Dockerfile:
 go test -race ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 ```
+
+The `Dockerfile` pins multi-arch base image digests (`@sha256:...`); to refresh them before a release build (requires
+Docker Buildx and internet access):
+
+```sh
+./scripts/pin-images.sh
+```

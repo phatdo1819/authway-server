@@ -54,7 +54,10 @@ The same goes for compose.macvlan.yaml.
   only private IPv4 and unique local IPv6 (`fc00::/7`, what the server suggests) tunnel networks: a public one, a
   global IPv6 prefix of your provider say, needs `AUTHWAY_ROUTE_PUBLIC=2001:db8:1::/48` in the `.env` of the Docker
   host, networks separated by commas. The container can't change it, so it can't send other destinations of the
-  internet to itself. A route goes
+  internet to itself. To further restrict route next-hops to Authway's own Docker bridge and container subnet, set
+  `AUTHWAY_ROUTE_BRIDGES` (bridge interface names, e.g. `br-...`) and/or `AUTHWAY_ROUTE_VIA` (CIDR prefixes, comma-
+  separated) in `.env` on the host. Note that `compose.host-routes.yaml` is a high-trust opt-in profile because the
+  helper runs with `network_mode: host` and `CAP_NET_ADMIN`. A route goes
   when its server isn't routed any more, and all of them when the helper stops. It needs `NET_ADMIN` on the network
   of the host: that's why it's in a file of its own. It shares with Authway Server only a folder in memory.
 - **The answers come back through the router**: the computers send what they have for the peers to their router,

@@ -362,6 +362,9 @@ install_docker() {
 		fi
 		sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1 || {
 			tail -20 "$TMP/get-docker.log" >&2
+			if grep -q "Failed to fetch" "$TMP/get-docker.log"; then
+				warn "If apt failed fetching packages from a mirror, clear apt lists (apt-get clean && rm -rf /var/lib/apt/lists/* && apt-get -o Acquire::ForceIPv4=true update), install Docker, and re-run with --no-docker-install."
+			fi
 			die "Docker couldn't be installed: see above"
 		}
 		;;
@@ -485,6 +488,7 @@ if [ "$(cd "$SRC" && pwd -P)" != "$(cd "$DIR" && pwd -P)" ]; then
 		--exclude=./secrets-key --exclude=./secrets-key.new \
 		--exclude=./web/node_modules --exclude=./internal/admin/ui/dist --exclude='*.exe' -cf - . |
 		tar -C "$DIR" --no-same-owner -xf -
+	chmod +x "$DIR/install.sh" "$DIR"/scripts/*.sh 2>/dev/null || true
 	info "Copied to $DIR"
 else
 	info "Installing in place, in $DIR"
@@ -531,6 +535,7 @@ url_host() { # address
 
 step "Settings, in $ENV_FILE"
 detected=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$detected" ] || detected=$(ip -4 -o address show scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')
 [ -n "$UI_ADDRESS" ] || UI_ADDRESS=$(get_env AUTHWAY_UI_ADDRESS)
 if [ -z "$UI_ADDRESS" ]; then
 	UI_ADDRESS=$(ask "Address of this host in the local network, for the web UI" "${detected:-0.0.0.0}")
@@ -686,8 +691,15 @@ step "Starting Authway Server"
 (cd "$DIR" && docker compose up -d --no-build --remove-orphans)
 wait_healthy
 if [ "$HOST_ROUTES" = yes ]; then
-	sleep 3
-	if docker exec authway-host-routes authway-server host-routes -health >/dev/null 2>&1; then
+	host_routes_ok=no
+	for _ in $(seq 1 15); do
+		if docker exec authway-host-routes authway-server host-routes -health >/dev/null 2>&1; then
+			host_routes_ok=yes
+			break
+		fi
+		sleep 1
+	done
+	if [ "$host_routes_ok" = yes ]; then
 		info "The helper of the Docker host works"
 	else
 		warn "the helper of the Docker host doesn't answer yet: docker logs authway-host-routes"

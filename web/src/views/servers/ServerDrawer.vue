@@ -111,8 +111,18 @@ const withoutUser = computed(() => (props.server?.auth_mode === 'key' && gated.v
 const bindingStarts = computed(
   () => props.server !== null && gated.value && form.value.device_binding && !props.server.device_binding && props.server.sessions > 0,
 )
-// routed now: the answers of the networks need the route on their router
-const routedStarts = computed(() => form.value.routed && !props.server?.routed)
+const hasNetworks = computed(() => form.value.networks.some((network) => network.trim() !== ''))
+const networksError = computed(() => {
+  if (errors.value.networks) {
+    return fieldMessage(errors.value.networks)
+  }
+  if (errors.value.routed === 'no_networks' && !hasNetworks.value) {
+    return 'Required when Routed mode is selected.'
+  }
+  return ''
+})
+// routed now: the answers of the networks need the route on their router once at least one network is listed
+const routedStarts = computed(() => form.value.routed && !props.server?.routed && hasNetworks.value)
 // the routes the routers need, where the other routed servers tell the address of Authway Server in the network: for
 // the warning below and the drawing of the help
 const routes = computed(() => routerRoutes(form.value.network, form.value.networks, props.servers))
@@ -336,6 +346,16 @@ async function save() {
 function setMode(mode: AuthMode) {
   form.value.auth_mode = mode
 }
+
+watch(
+  [() => form.value.routed, hasNetworks],
+  ([routed, anyNetwork]) => {
+    if (errors.value.routed === 'no_networks' && (!routed || anyNetwork)) {
+      const { routed: _, ...rest } = errors.value
+      errors.value = rest
+    }
+  },
+)
 </script>
 
 <template>
@@ -409,7 +429,7 @@ function setMode(mode: AuthMode) {
           label="Networks peers can reach"
           placeholder="192.168.1.0/24"
           add-label="Add network"
-          :error="fieldMessage(errors.networks)"
+          :error="networksError"
           help="Peers that use split tunneling send only these networks through the VPN. Peers that send all their traffic through the VPN can reach everything. IPv6 networks need an IPv6 VPN network."
         />
         <UiNotice v-if="ipv6Changes" tone="info">{{ ipv6Changes }}</UiNotice>
@@ -456,8 +476,8 @@ function setMode(mode: AuthMode) {
           label="Allow your networks to connect to peers"
           :help="
             gated
-              ? 'Devices on the networks above can open connections to logged-in peers. Each device\'s own firewall still applies.'
-              : 'Devices on the networks above can open connections to any peer on this server. Each device\'s own firewall still applies.'
+              ? 'Devices on the networks above can open connections to logged-in peers (except peers with port-restricted access rules). Each device\'s own firewall still applies.'
+              : 'Devices on the networks above can open connections to peers on this server (except peers with port-restricted access rules). Each device\'s own firewall still applies.'
           "
         />
         <UiNotice v-if="startRoutes" tone="warning">
