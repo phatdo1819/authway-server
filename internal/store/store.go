@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -246,6 +247,7 @@ var migrations = []string{
 
 // Store is safe for concurrent use: database/sql serializes on its single connection.
 type Store struct {
+	dbMu sync.RWMutex
 	db   *sql.DB
 	path string
 	// Migrated says what Open did to an existing database of an older version: its schema of before, and where it
@@ -315,7 +317,14 @@ func SchemaOf(path string) (int, error) {
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	err := s.db.Close()
+	s.db = nil
+	return err
 }
 
 func (s *Store) migrate() error {
@@ -388,6 +397,11 @@ func (s *Store) copyBefore(to int) (string, error) {
 
 // Tx runs fn in a transaction: all its changes are saved, or none.
 func (s *Store) Tx(fn func(tx *Tx) error) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.db == nil {
+		return errors.New("database is closed")
+	}
 	sqlTx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -411,9 +425,40 @@ type querier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// Q gives the methods of the store outside a transaction.
+type lockedQuerier struct {
+	s *Store
+}
+
+func (l lockedQuerier) Exec(query string, args ...any) (sql.Result, error) {
+	l.s.dbMu.RLock()
+	defer l.s.dbMu.RUnlock()
+	if l.s.db == nil {
+		return nil, errors.New("database is closed")
+	}
+	return l.s.db.Exec(query, args...)
+}
+
+func (l lockedQuerier) Query(query string, args ...any) (*sql.Rows, error) {
+	l.s.dbMu.RLock()
+	defer l.s.dbMu.RUnlock()
+	if l.s.db == nil {
+		return nil, errors.New("database is closed")
+	}
+	return l.s.db.Query(query, args...)
+}
+
+func (l lockedQuerier) QueryRow(query string, args ...any) *sql.Row {
+	l.s.dbMu.RLock()
+	defer l.s.dbMu.RUnlock()
+	return l.s.db.QueryRow(query, args...)
+}
+
+// Q gives the methods of the store outside a transaction, synchronized against ReplaceFrom swaps.
 func (s *Store) Q() *Tx {
-	return &Tx{q: s.db, secrets: s.secrets}
+	s.dbMu.RLock()
+	sec := s.secrets
+	s.dbMu.RUnlock()
+	return &Tx{q: lockedQuerier{s: s}, secrets: sec}
 }
 
 func conflict(err error) error {

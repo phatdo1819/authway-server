@@ -13,18 +13,22 @@ import { adminMinPassword, errorMessage, fieldMessage, policyText } from '../for
 import { confirm, isAdmin, notify, session } from '../state'
 import BackupSection from './settings/BackupSection.vue'
 import DirectorySection from './settings/DirectorySection.vue'
+import HaConfigSection from './settings/HaConfigSection.vue'
+import UpdatesSection from './settings/UpdatesSection.vue'
 
 const section = 'rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900'
 const canEdit = computed(isAdmin)
 
-// The sections, in tabs. Active Directory and backups are for Administrators only, as their sections are. Hidden
+// The sections, in tabs. Active Directory, High Availability, Backup and Updates are for Administrators only, as their sections are. Hidden
 // tabs stay mounted (v-show), so switching tabs keeps what was entered and not saved yet.
-type Tab = 'general' | 'logins' | 'directory' | 'backup'
+type Tab = 'general' | 'logins' | 'directory' | 'ha' | 'backup' | 'updates'
 const allTabs: { id: Tab; label: string; admin?: boolean }[] = [
   { id: 'general', label: 'General' },
   { id: 'logins', label: 'Logins' },
   { id: 'directory', label: 'Active Directory', admin: true },
+  { id: 'ha', label: 'High Availability', admin: true },
   { id: 'backup', label: 'Backup and restore', admin: true },
+  { id: 'updates', label: 'Updates', admin: true },
 ]
 const tabs = computed(() => allTabs.filter((entry) => canEdit.value || !entry.admin))
 
@@ -540,8 +544,14 @@ async function saveMfa() {
       <div v-show="tab === 'directory'" id="settings-panel-directory" role="tabpanel" aria-labelledby="settings-tab-directory" class="mt-6">
         <DirectorySection />
       </div>
+      <div v-show="tab === 'ha'" id="settings-panel-ha" role="tabpanel" aria-labelledby="settings-tab-ha" class="mt-6">
+        <HaConfigSection :active="tab === 'ha'" />
+      </div>
       <div v-show="tab === 'backup'" id="settings-panel-backup" role="tabpanel" aria-labelledby="settings-tab-backup" class="mt-6">
         <BackupSection />
+      </div>
+      <div v-show="tab === 'updates'" id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" class="mt-6">
+        <UpdatesSection :active="tab === 'updates'" />
       </div>
     </template>
   </div>

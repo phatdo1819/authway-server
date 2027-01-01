@@ -5,6 +5,7 @@
 *.exe
 # the settings of this host for compose.yaml, and the key of the secrets in the database (compose.secrets.yaml)
 /.env
+/ha.env
 /secrets-key
 /secrets-key.new
 CODE_REVIEW_0.5.0.md

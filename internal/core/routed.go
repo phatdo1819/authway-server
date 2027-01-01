@@ -137,7 +137,16 @@ func (s *Service) syncHostRoutesLocked() {
 	if s.opts.HostRoutes == "" || s.opts.System == nil {
 		return
 	}
-	wanted, ok := s.buildHostWantedLocked()
+	var (
+		wanted hostroute.Wanted
+		ok     bool
+	)
+	if !s.haActive() {
+		// Passive standby must not install competing proto-77 host routes on a shared L2 segment.
+		wanted, ok = hostroute.Wanted{}, true
+	} else {
+		wanted, ok = s.buildHostWantedLocked()
+	}
 	if !ok {
 		return
 	}
@@ -152,7 +161,11 @@ func (s *Service) syncHostRoutesLocked() {
 	s.mu.Lock()
 	for s.hostApplied != s.hostSeq {
 		seq := s.hostSeq
-		wanted, ok = s.buildHostWantedLocked()
+		if !s.haActive() {
+			wanted, ok = hostroute.Wanted{}, true
+		} else {
+			wanted, ok = s.buildHostWantedLocked()
+		}
 		if !ok {
 			break
 		}

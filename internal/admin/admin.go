@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/phatdo1819/authway-server/internal/backup"
 	"github.com/phatdo1819/authway-server/internal/core"
+	"github.com/phatdo1819/authway-server/internal/ha"
 	"github.com/phatdo1819/authway-server/internal/secret"
 	"github.com/phatdo1819/authway-server/internal/store"
 )
@@ -79,8 +81,10 @@ type Admin struct {
 	// the reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto
 	proxies []netip.Prefix
 
-	mu       sync.Mutex
-	sessions map[string]*session
+	mu               sync.Mutex
+	sessions         map[string]*session
+	sessionsLoaded   bool
+	sessionsLoadedAt time.Time
 	// the logins under way and the failed ones, by address
 	failures map[netip.Addr][]*attempt
 	// when the addresses whose attempts are all old were last dropped
@@ -148,6 +152,11 @@ func (a *Admin) Handler() http.Handler {
 		mux.Handle(pattern, a.authenticated(need, h))
 	}
 	mux.HandleFunc("POST /api/login", a.login)
+	mux.HandleFunc("POST /api/ha/check", a.haCheck)
+	mux.HandleFunc("POST /api/ha/sync", a.haSync)
+	mux.HandleFunc("POST /api/ha/disable", a.haDisable)
+	mux.HandleFunc("POST /api/ha/enable", a.haEnable)
+	mux.HandleFunc("POST /api/ha/upgrade", a.haUpgrade)
 	// the health check of the container, without a login: do not expose internal failing component codes publicly
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if failing := a.core.Health(); len(failing) > 0 {
@@ -561,6 +570,52 @@ func (a *Admin) Handler() http.Handler {
 	route("GET /api/system/log", needViewer, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
 		return a.core.SystemLog(r.URL.Query().Get("level") == "all")
 	})
+	route("GET /api/ha", needViewer, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		return a.core.HAStatus(), nil
+	})
+	route("PUT /api/ha", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		var input ha.ConfigInput
+		if err := readJSON(r, &input); err != nil {
+			return nil, err
+		}
+		return a.core.ConfigureHA(actor(who, r), input)
+	})
+	route("POST /api/ha/pair", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		var input ha.PairPeerInput
+		if err := readJSON(r, &input); err != nil {
+			return nil, err
+		}
+		return a.core.PairHAPeer(r.Context(), actor(who, r), input)
+	})
+	route("POST /api/ha/test", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		var input ha.ConfigInput
+		if err := readJSON(r, &input); err != nil {
+			return nil, err
+		}
+		return a.core.TestHAPeer(r.Context(), input)
+	})
+	route("POST /api/ha/sync-now", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		err := a.core.SyncHANow(r.Context())
+		if errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrHAConflict) {
+			return nil, err
+		}
+		// Sync failures are surfaced inside HAStatus.LastSyncError so the UI updates parity and errors together.
+		return a.core.HAStatus(), nil
+	})
+	route("GET /api/ha/upgrade-status", needViewer, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		return a.core.HAUpgradeStatus(), nil
+	})
+	route("POST /api/ha/upgrade-check", needViewer, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		a.core.CheckLatestRelease(r.Context(), true)
+		return a.core.HAUpgradeStatus(), nil
+	})
+	route("POST /api/ha/upgrade-cluster", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+		var input ha.UpgradeInput
+		if err := readJSON(r, &input); err != nil {
+			return nil, err
+		}
+		return a.core.StartHAUpgrade(r.Context(), actor(who, r), input)
+	})
 	// the address of the Docker host changed: the routers have the new routes. A change of the network, like the
 	// servers: an Administrator
 	route("POST /api/host-addresses/confirm", needAdmin, func(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
@@ -570,7 +625,254 @@ func (a *Admin) Handler() http.Handler {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	})
 	mux.Handle("/", onlyGet(a.static()))
-	return a.headers(mux)
+	return a.headers(a.vipRedirect(mux))
+}
+
+func (a *Admin) vipRedirect(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz", "/api/logout", "/api/ha/check", "/api/ha/sync", "/api/ha/disable", "/api/ha/enable", "/api/ha/upgrade":
+			next.ServeHTTP(w, r)
+			return
+		}
+		vipHost, active := a.core.VIPRedirectHost()
+		if !active {
+			next.ServeHTTP(w, r)
+			return
+		}
+		reqHost, reqPort := splitHostPortSafe(r.Host)
+		if reqHost == "" || sameHostOrLoopback(reqHost, vipHost) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		scheme := "http"
+		if a.secureFor(r) {
+			scheme = "https"
+		}
+		validPort := ""
+		if reqPort != "" {
+			if n, err := strconv.Atoi(reqPort); err == nil && n >= 1 && n <= 65535 {
+				validPort = strconv.Itoa(n)
+			}
+		}
+		targetHost := vipHost
+		if validPort != "" {
+			targetHost = net.JoinHostPort(vipHost, validPort)
+		} else if addr, err := netip.ParseAddr(vipHost); err == nil && addr.Is6() {
+			targetHost = "[" + vipHost + "]"
+		}
+		targetOrigin := scheme + "://" + targetHost
+		w.Header().Set("Cache-Control", "no-store")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "use_vip",
+				"vip_url": targetOrigin,
+			})
+			return
+		}
+		http.Redirect(w, r, targetOrigin+r.URL.RequestURI(), http.StatusFound)
+	})
+}
+
+func splitHostPortSafe(hostport string) (host, port string) {
+	hostport = strings.TrimSpace(hostport)
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return strings.Trim(h, "[]"), p
+	}
+	return strings.Trim(hostport, "[]"), ""
+}
+
+func sameHostOrLoopback(reqHost, vipHost string) bool {
+	if strings.EqualFold(reqHost, vipHost) || strings.EqualFold(reqHost, "localhost") {
+		return true
+	}
+	a, err1 := netip.ParseAddr(reqHost)
+	if err1 == nil {
+		a = a.Unmap()
+		if a.IsLoopback() {
+			return true
+		}
+	}
+	b, err2 := netip.ParseAddr(vipHost)
+	if err2 == nil {
+		b = b.Unmap()
+	}
+	return err1 == nil && err2 == nil && a == b
+}
+
+func (a *Admin) recordHAFailure(counted netip.Addr, now time.Time) {
+	a.mu.Lock()
+	if _, exists := a.failures[counted]; !exists && len(a.failures) >= maxTrackedIPs {
+		a.sweepFailuresLocked(now)
+		if len(a.failures) >= maxTrackedIPs {
+			a.evictOldestFailureLocked()
+		}
+	}
+	a.failures[counted] = append(recentAttempts(a.failures[counted], now), &attempt{at: now, user: "ha"})
+	a.mu.Unlock()
+}
+
+func (a *Admin) readAndVerifyHABody(w http.ResponseWriter, r *http.Request, limit int64, verify func(method, path, timestamp, sig string, body []byte) bool) ([]byte, bool) {
+	counted := failureKey(a.client(r))
+	if counted.Is6() {
+		counted = netip.PrefixFrom(counted, 64).Masked().Addr()
+	}
+	now := time.Now()
+	a.mu.Lock()
+	if now.Sub(a.swept) >= time.Minute {
+		a.sweepFailuresLocked(now)
+	}
+	recent := recentAttempts(a.failures[counted], now)
+	if len(recent) >= maxFailures {
+		a.failures[counted] = recent
+		a.mu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_attempts", "retry_after": retryAfter(attemptTimes(recent), maxFailures, now)})
+		return nil, false
+	}
+	a.mu.Unlock()
+
+	tsHeader := strings.TrimSpace(r.Header.Get(ha.HeaderTimestamp))
+	sigHeader := strings.TrimSpace(r.Header.Get(ha.HeaderSignature))
+	if tsHeader == "" || sigHeader == "" {
+		a.recordHAFailure(counted, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return nil, false
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "too_large"})
+		} else {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_request"})
+		}
+		return nil, false
+	}
+	if !verify(r.Method, r.URL.Path, tsHeader, sigHeader, body) {
+		a.recordHAFailure(counted, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return nil, false
+	}
+	return body, true
+}
+
+func (a *Admin) haCheck(w http.ResponseWriter, r *http.Request) {
+	if !a.core.HAEnabled() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		return
+	}
+	body, ok := a.readAndVerifyHABody(w, r, maxBody, a.core.VerifyHARequest)
+	if !ok {
+		return
+	}
+	reply, err := a.core.HandleHACheck(body)
+	switch {
+	case err == nil:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write(reply)
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "node_is_active"})
+	case errors.Is(err, core.ErrHAUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+	}
+}
+
+func (a *Admin) haSync(w http.ResponseWriter, r *http.Request) {
+	if !a.core.HAEnabled() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		return
+	}
+	body, ok := a.readAndVerifyHABody(w, r, ha.MaxBundleBytes+1, a.core.VerifyHARequest)
+	if !ok {
+		return
+	}
+	err := a.core.HandleHASync(body)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "node_is_active"})
+	case errors.Is(err, core.ErrHAUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	default:
+		a.log.Error("HA sync apply failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+	}
+}
+
+func (a *Admin) haDisable(w http.ResponseWriter, r *http.Request) {
+	if !a.core.HAEnabled() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		return
+	}
+	body, ok := a.readAndVerifyHABody(w, r, maxBody, a.core.VerifyHARequest)
+	if !ok {
+		return
+	}
+	err := a.core.HandleHADisable(body)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "node_is_active"})
+	case errors.Is(err, core.ErrHAUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+	}
+}
+
+func (a *Admin) haEnable(w http.ResponseWriter, r *http.Request) {
+	if !a.core.CanEnableHA() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		return
+	}
+	body, ok := a.readAndVerifyHABody(w, r, maxBody, a.core.VerifyHAEnableRequest)
+	if !ok {
+		return
+	}
+	err := a.core.HandleHAEnable(body)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case errors.Is(err, core.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "node_is_active"})
+	case errors.Is(err, core.ErrHAUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	default:
+		a.log.Error("HA re-enable failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+	}
+}
+
+func (a *Admin) haUpgrade(w http.ResponseWriter, r *http.Request) {
+	if !a.core.HAEnabled() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		return
+	}
+	body, ok := a.readAndVerifyHABody(w, r, maxBody, a.core.VerifyHARequest)
+	if !ok {
+		return
+	}
+	err := a.core.HandleHAUpgrade(body)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "node_is_active"})
+	case errors.Is(err, core.ErrHAUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	default:
+		a.log.Error("HA standby upgrade request failed", "error", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	}
 }
 
 func (a *Admin) headers(next http.Handler) http.Handler {
@@ -637,6 +939,24 @@ func sameSite(r *http.Request) bool {
 	return false
 }
 
+// sessionSnapshotLocked prunes expired sessions and returns records for SQLite persistence. Caller holds a.mu.
+func (a *Admin) sessionSnapshotLocked(now time.Time) []core.AdminSessionRecord {
+	records := make([]core.AdminSessionRecord, 0, len(a.sessions))
+	for key, entry := range a.sessions {
+		if now.Sub(entry.seen) > sessionIdle || now.Sub(entry.created) > sessionMax {
+			delete(a.sessions, key)
+			continue
+		}
+		records = append(records, core.AdminSessionRecord{
+			Key:     key,
+			AdminID: entry.adminID,
+			Created: entry.created.Unix(),
+			Seen:    entry.seen.Unix(),
+		})
+	}
+	return records
+}
+
 // who returns the session of the request: its administrator (0 without a session), its key and its generation
 func (a *Admin) who(r *http.Request) (int64, string, uint64) {
 	cookie, err := r.Cookie(cookieName)
@@ -646,8 +966,41 @@ func (a *Admin) who(r *http.Request) (int64, string, uint64) {
 	key := secret.Fingerprint(cookie.Value)
 	now := time.Now()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	entry, ok := a.sessions[key]
+	needReload := !ok && (!a.sessionsLoaded || now.Sub(a.sessionsLoadedAt) >= 5*time.Second)
+	a.mu.Unlock()
+
+	if needReload {
+		gen := a.core.Generation()
+		if records, loadErr := a.core.LoadAdminSessions(); loadErr == nil {
+			a.mu.Lock()
+			a.sessionsLoaded = true
+			a.sessionsLoadedAt = now
+			for _, rec := range records {
+				if rec.Key == "" {
+					continue
+				}
+				created := time.Unix(rec.Created, 0)
+				seen := time.Unix(rec.Seen, 0)
+				if now.Sub(seen) > sessionIdle || now.Sub(created) > sessionMax {
+					continue
+				}
+				if _, exists := a.sessions[rec.Key]; !exists {
+					a.sessions[rec.Key] = &session{
+						adminID:    rec.AdminID,
+						generation: gen,
+						created:    created,
+						seen:       seen,
+					}
+				}
+			}
+			a.mu.Unlock()
+		}
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	entry, ok = a.sessions[key]
 	if !ok {
 		return 0, "", 0
 	}
@@ -664,13 +1017,16 @@ func (a *Admin) who(r *http.Request) (int64, string, uint64) {
 
 // endSessions logs out an administrator everywhere, but the session except
 func (a *Admin) endSessions(adminID int64, except string) {
+	now := time.Now()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for key, entry := range a.sessions {
 		if entry.adminID == adminID && key != except {
 			delete(a.sessions, key)
 		}
 	}
+	records := a.sessionSnapshotLocked(now)
+	a.mu.Unlock()
+	a.core.SaveAdminSessions(records)
 }
 
 func (a *Admin) authenticated(need int, h handler) http.Handler {
@@ -727,8 +1083,23 @@ func (a *Admin) authenticatedRaw(need int, h func(w http.ResponseWriter, r *http
 				return
 			}
 		}
+		if !a.core.HAActive() && !haPassiveWriteAllowed(r.Method, r.URL.Path) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "passive_node"})
+			return
+		}
 		h(w, r, &identity{admin: admin, setup: setup, key: key, from: a.client(r)})
 	})
+}
+
+func haPassiveWriteAllowed(method, path string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return true
+	}
+	switch path {
+	case "/api/logout", "/api/ha", "/api/ha/pair", "/api/ha/test", "/api/ha/sync-now", "/api/directory/test", "/api/restore/check":
+		return true
+	}
+	return false
 }
 
 func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
@@ -866,7 +1237,9 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.sessions[secret.Fingerprint(token)] = &session{adminID: admin.ID, generation: generation, created: now, seen: now}
+	records := a.sessionSnapshotLocked(now)
 	a.mu.Unlock()
+	a.core.SaveAdminSessions(records)
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: token, Path: "/", HttpOnly: true, Secure: a.secureFor(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMax.Seconds()),
@@ -894,9 +1267,12 @@ func retryAfter(list []time.Time, max int, now time.Time) int {
 }
 
 func (a *Admin) logout(w http.ResponseWriter, r *http.Request, who *identity) (any, error) {
+	now := time.Now()
 	a.mu.Lock()
 	delete(a.sessions, who.key)
+	records := a.sessionSnapshotLocked(now)
 	a.mu.Unlock()
+	a.core.SaveAdminSessions(records)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, Secure: a.secureFor(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	return nil, nil
 }
@@ -1102,6 +1478,8 @@ func (a *Admin) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_attempts", "retry_after": tooMany.RetryAfter})
 	case errors.As(err, &refused):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": refused.Code})
+	case errors.Is(err, core.ErrHAConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "ha_conflict"})
 	case errors.Is(err, core.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	case errors.Is(err, core.ErrStale):

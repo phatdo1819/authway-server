@@ -12,6 +12,7 @@ const TickInterval = 5 * time.Second
 // Run checks the sessions, syncs the users of Active Directory, and looks up the names of the access rules, until ctx
 // ends.
 func (s *Service) Run(ctx context.Context) {
+	go s.runHA(ctx)
 	go s.runDirectory(ctx)
 	go s.runLookups(ctx)
 	go s.runFlows(ctx)
@@ -50,9 +51,12 @@ func (s *Service) Tick() {
 		s.syncHostRoutesLocked()
 	}
 	// and the address of the Docker host, which the routers need
-	s.watchHostAddressesLocked()
+	active := s.haActive()
+	if active {
+		s.watchHostAddressesLocked()
+	}
 	q := s.db.Q()
-	if statsErr == nil {
+	if active && statsErr == nil {
 		s.followLocked(stats, 0)
 		s.detectCopiesLocked(stats, now)
 		if now.Sub(s.recorded) >= RecordInterval {
@@ -62,7 +66,7 @@ func (s *Service) Tick() {
 	}
 	s.challenges.prune(now)
 	s.pruneLearnedLocked(now)
-	if s.namesChanged && now.Sub(s.namesSavedAt) >= NamesSaveInterval {
+	if active && s.namesChanged && now.Sub(s.namesSavedAt) >= NamesSaveInterval {
 		s.saveNamesLocked()
 	}
 	for peer, at := range s.mismatches {
@@ -70,6 +74,10 @@ func (s *Service) Tick() {
 			delete(s.mismatches, peer)
 		}
 	}
+	if !active {
+		return
+	}
+	activeSince := time.Unix(s.activeSince.Load(), 0)
 	sessions, err := q.OpenSessions()
 	if err != nil {
 		s.log.Error("can't read the sessions", "error", err)
@@ -92,10 +100,10 @@ func (s *Service) Tick() {
 			s.endSessionLocked(session, EndPeerChanged, true)
 			continue
 		}
-		// since the login, or since this server started: a restart of the container takes the handshakes away
+		// since the login, or since this node started / became Active: a restart or failover takes handshakes away
 		latest := time.Unix(session.StartedAt, 0)
-		if s.started.After(latest) {
-			latest = s.started
+		if activeSince.After(latest) {
+			latest = activeSince
 		}
 		if handshake := peerStatsOf(stats, peer).LastHandshake; handshake.After(latest) {
 			latest = handshake

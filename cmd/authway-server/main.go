@@ -27,6 +27,7 @@ import (
 	"github.com/phatdo1819/authway-server/internal/core"
 	"github.com/phatdo1819/authway-server/internal/directory"
 	"github.com/phatdo1819/authway-server/internal/flows"
+	"github.com/phatdo1819/authway-server/internal/ha"
 	"github.com/phatdo1819/authway-server/internal/hostroute"
 	"github.com/phatdo1819/authway-server/internal/names"
 	"github.com/phatdo1819/authway-server/internal/network"
@@ -36,8 +37,8 @@ import (
 	"github.com/phatdo1819/authway-server/internal/system"
 )
 
-// version is the one of this source; a build can add to it, -ldflags "-X main.version=0.5.0+abc1234"
-var version = "0.5.0"
+// version is the one of this source; a build can add to it, -ldflags "-X main.version=0.6.0+abc1234"
+var version = "0.6.0"
 
 type config struct {
 	data          string
@@ -58,6 +59,16 @@ type config struct {
 	proxies       []netip.Prefix
 	// the key of the secrets in the database, nil without one
 	secretsKey []byte
+	// Warm-Standby Active-Passive HA replication
+	haSelf        string
+	haPeer        string
+	haSecret      string
+	haRole        string
+	haRoleFile    string
+	haInterval    time.Duration
+	haFingerprint string
+	haVIP         string
+	haVIPOnly     bool
 }
 
 func env(name, fallback string) string {
@@ -98,6 +109,14 @@ func parseConfig(args []string) (config, bool, error) {
 	flags.StringVar(&c.publicHost, "public-host", env("AUTHWAY_PUBLIC_HOST", ""), "the public name or IP of this server, the default for new WireGuard servers (AUTHWAY_PUBLIC_HOST)")
 	flags.StringVar(&c.logLevel, "log-level", env("AUTHWAY_LOG_LEVEL", "info"), "debug, info, warn or error (AUTHWAY_LOG_LEVEL)")
 	flags.StringVar(&c.hostRoutes, "host-routes", env("AUTHWAY_HOST_ROUTES", ""), "the folder shared with the helper of compose.host-routes.yaml, which routes the tunnels of the routed servers through the Docker host (AUTHWAY_HOST_ROUTES)")
+	flags.StringVar(&c.haPeer, "ha-peer", env("AUTHWAY_HA_PEER", ""), "peer base URL for Warm-Standby Active-Passive HA replication, e.g. https://192.168.100.109:8443 (AUTHWAY_HA_PEER)")
+	flags.StringVar(&c.haSelf, "ha-self", env("AUTHWAY_HA_SELF", ""), "optional base URL of this node as reachable by its HA peer, e.g. https://192.168.100.108:8443 (AUTHWAY_HA_SELF)")
+	flags.StringVar(&c.haRole, "ha-role", env("AUTHWAY_HA_ROLE", ha.RoleAuto), "HA role: auto (reads ha-role file), active, or passive (AUTHWAY_HA_ROLE)")
+	flags.StringVar(&c.haRoleFile, "ha-role-file", env("AUTHWAY_HA_ROLE_FILE", ""), "path to HA role file in auto mode; defaults to <data>/ha-role (AUTHWAY_HA_ROLE_FILE)")
+	haIntervalText := flags.String("ha-interval", env("AUTHWAY_HA_INTERVAL", "10s"), "HA replication check interval (AUTHWAY_HA_INTERVAL)")
+	flags.StringVar(&c.haFingerprint, "ha-peer-fingerprint", env("AUTHWAY_HA_TLS_FINGERPRINT", ""), "optional peer TLS SHA-256 certificate fingerprint to pin for HA requests (AUTHWAY_HA_TLS_FINGERPRINT)")
+	flags.StringVar(&c.haVIP, "ha-vip", env("AUTHWAY_HA_VIP", ""), "optional cluster Virtual IP (or hostname) for VIP-only Web UI login & redirect (AUTHWAY_HA_VIP)")
+	flags.BoolVar(&c.haVIPOnly, "ha-vip-only", envBool("AUTHWAY_HA_VIP_ONLY", true), "when ha-vip is set and reachable, redirect physical node Web UI logins to the VIP (AUTHWAY_HA_VIP_ONLY)")
 	flags.BoolVar(&c.fakeNetwork, "fake-network", false, "change nothing on the system, to try the web pages on a computer without WireGuard")
 	flags.StringVar(&c.devPeer, "dev-peer", "", "with -fake-network: the requests to the login page from this computer count as coming from this peer address")
 	proxies := flags.String("trusted-proxies", env("AUTHWAY_TRUSTED_PROXIES", ""), "the reverse proxies in front of the web UI, addresses or networks separated by commas: from them, X-Forwarded-For gives the address of the browser and X-Forwarded-Proto: https keeps the cookie for HTTPS only (AUTHWAY_TRUSTED_PROXIES)")
@@ -128,6 +147,48 @@ func parseConfig(args []string) (config, bool, error) {
 	os.Unsetenv("AUTHWAY_SECRETS_KEY")
 	if err != nil {
 		return c, false, err
+	}
+	c.haSecret, err = haSecretFromEnvironment()
+	os.Unsetenv("AUTHWAY_HA_SECRET")
+	if err != nil {
+		return c, false, err
+	}
+	if c.haRoleFile == "" {
+		c.haRoleFile = filepath.Join(c.data, "ha-role")
+	}
+	c.haPeer = strings.TrimSpace(c.haPeer)
+	if c.haPeer != "" {
+		if !strings.HasPrefix(c.haPeer, "https://") && !strings.HasPrefix(c.haPeer, "http://") {
+			return c, false, errors.New("AUTHWAY_HA_PEER must start with https:// or http://")
+		}
+		if _, err := ha.DeriveKeys(c.haSecret); err != nil {
+			return c, false, fmt.Errorf("AUTHWAY_HA_PEER requires AUTHWAY_HA_SECRET or AUTHWAY_HA_SECRET_FILE: %w", err)
+		}
+		switch c.haRole {
+		case ha.RoleAuto, ha.RoleActive, ha.RolePassive:
+		default:
+			return c, false, fmt.Errorf("invalid AUTHWAY_HA_ROLE %q (want auto, active, or passive)", c.haRole)
+		}
+		c.haInterval, err = time.ParseDuration(strings.TrimSpace(*haIntervalText))
+		if err != nil || c.haInterval < 2*time.Second || c.haInterval > time.Hour {
+			return c, false, errors.New("AUTHWAY_HA_INTERVAL must be a duration between 2s and 1h")
+		}
+		if c.haFingerprint != "" {
+			norm, err := ha.NormalizeFingerprint(c.haFingerprint)
+			if err != nil {
+				return c, false, errors.New("AUTHWAY_HA_TLS_FINGERPRINT must be a 64-hex SHA-256 fingerprint")
+			}
+			c.haFingerprint = norm
+		}
+	}
+	if strings.TrimSpace(c.haVIP) != "" {
+		normVIP, err := ha.NormalizeVIPHost(c.haVIP)
+		if err != nil {
+			return c, false, fmt.Errorf("AUTHWAY_HA_VIP: %w", err)
+		}
+		c.haVIP = normVIP
+	} else {
+		c.haVIPOnly = false
 	}
 	ports := map[int]bool{}
 	for _, port := range []int{c.loginPort, c.redirectPort, c.dnsPort, c.resolverPort} {
@@ -230,6 +291,9 @@ func parsePrefixes(name, text string) ([]netip.Prefix, error) {
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "reset-admin-password" || os.Args[1] == "reset-admin-mfa") {
 		os.Exit(resetAdmin(os.Args[1], os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "ha-role" {
+		os.Exit(setHARole(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
@@ -468,6 +532,45 @@ func run(args []string) int {
 		StandIns: c.standIns, Lookup: names.Ask, Version: version, Log: log, System: monitor, HostRoutes: c.hostRoutes,
 		Directory: directory.LDAP{}, FirstPassword: filepath.Join(c.data, core.FirstPasswordFile),
 	}
+	adminPort := 8443
+	if _, portStr, err := stdnet.SplitHostPort(c.adminListen); err == nil {
+		if p, err := strconv.Atoi(portStr); p > 0 && p <= 65535 && err == nil {
+			adminPort = p
+		}
+	}
+	adminScheme := "https"
+	if !c.adminTLS {
+		adminScheme = "http"
+	}
+	haCfg := &core.HAConfig{
+		SelfURL:         c.haSelf,
+		PeerURL:         c.haPeer,
+		Secret:          c.haSecret,
+		Mode:            c.haRole,
+		RoleFile:        c.haRoleFile,
+		ConfigFile:      filepath.Join(c.data, "ha-config.json"),
+		Interval:        c.haInterval,
+		TLSFingerprint:  c.haFingerprint,
+		VIPHost:         c.haVIP,
+		VIPOnly:         c.haVIPOnly,
+		AdminListenPort: adminPort,
+		AdminScheme:     adminScheme,
+	}
+	if c.haPeer != "" {
+		haCfg.Source = "environment"
+		haCfg.HTTPClient = ha.HTTPClient(c.haFingerprint)
+	}
+	if certs != nil {
+		haCfg.CertFingerprint = func() string {
+			if info := certs.info(); info != nil {
+				return info.Fingerprint
+			}
+			return ""
+		}
+		haCfg.TLSPair = certs.export
+		haCfg.SaveTLSPair = certs.replace
+	}
+	options.HA = haCfg
 	// the flow logs read the connection tracking of the kernel: not on the fake network
 	if !c.fakeNetwork {
 		options.Flows, options.FlowBytes = flows.Watch, flows.Accounting
@@ -668,7 +771,10 @@ func resetAdmin(command string, args []string) int {
 			fmt.Fprintln(os.Stderr, "can't remove the authenticator:", err)
 			return 1
 		}
-		db.Q().AddEvent(&store.Event{At: now, Kind: "admin_mfa_removed", Username: target.Username, Detail: "from the command line"})
+		_ = db.Q().SetMeta("admin_sessions", "")
+		if err := db.Q().AddEvent(&store.Event{At: now, Kind: "admin_mfa_removed", Username: target.Username, Detail: "from the command line"}); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: can't record the event:", err)
+		}
 		fmt.Printf("The authenticator of %s is removed: the next login asks only for the password.\n", target.Username)
 		return 0
 	}
@@ -681,7 +787,67 @@ func resetAdmin(command string, args []string) int {
 		fmt.Fprintln(os.Stderr, "can't change the password:", err)
 		return 1
 	}
-	db.Q().AddEvent(&store.Event{At: now, Kind: "admin_password_reset", Username: target.Username, Detail: "from the command line"})
+	_ = db.Q().SetMeta("admin_sessions", "")
+	if err := db.Q().AddEvent(&store.Event{At: now, Kind: "admin_password_reset", Username: target.Username, Detail: "from the command line"}); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: can't record the event:", err)
+	}
 	fmt.Printf("New password of %s: %s\nThe web UI asks for a new one at the next login, and the open sessions can do nothing else.\n", target.Username, password)
+	return 0
+}
+
+func haSecretFromEnvironment() (string, error) {
+	text := os.Getenv("AUTHWAY_HA_SECRET")
+	path := strings.TrimSpace(os.Getenv("AUTHWAY_HA_SECRET_FILE"))
+	if path == "" {
+		return strings.TrimSpace(text), nil
+	}
+	if strings.TrimSpace(text) != "" {
+		return "", errors.New("set AUTHWAY_HA_SECRET or AUTHWAY_HA_SECRET_FILE, not both")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("AUTHWAY_HA_SECRET_FILE: %w", err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretsKeyFile+1))
+	if err != nil {
+		return "", fmt.Errorf("AUTHWAY_HA_SECRET_FILE: %w", err)
+	}
+	if len(data) > maxSecretsKeyFile || strings.TrimSpace(string(data)) == "" {
+		return "", fmt.Errorf("AUTHWAY_HA_SECRET_FILE: %s must hold a non-empty secret", path)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func setHARole(args []string) int {
+	flags := flag.NewFlagSet("ha-role", flag.ContinueOnError)
+	data := flags.String("data", env("AUTHWAY_DATA", "/data"), "the folder of the database (AUTHWAY_DATA)")
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "usage: authway-server ha-role [-data folder] <active|passive>")
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() != 1 {
+		return 2
+	}
+	role := strings.ToLower(strings.TrimSpace(flags.Arg(0)))
+	if role != ha.RoleActive && role != ha.RolePassive {
+		fmt.Fprintln(os.Stderr, "role must be active or passive")
+		return 2
+	}
+	if err := os.MkdirAll(*data, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	target := filepath.Join(*data, "ha-role")
+	tmp := target + ".new"
+	if err := os.WriteFile(tmp, []byte(role+"\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		os.Remove(tmp)
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("HA role set to", role)
 	return 0
 }

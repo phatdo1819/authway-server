@@ -465,7 +465,13 @@ func protocolName(number int) string {
 }
 
 func (s *Service) FlowsPage(f Filter) (Page[FlowView], error) {
-	flowRows, total, err := s.db.Q().FlowsPage(f)
+	var flowRows []store.Flow
+	var total int
+	err := s.db.Tx(func(tx *store.Tx) error {
+		var err error
+		flowRows, total, err = tx.FlowsPage(f)
+		return err
+	})
 	if err != nil {
 		return Page[FlowView]{}, err
 	}
@@ -501,7 +507,13 @@ func (s *Service) FlowStatus() (FlowStatus, error) {
 	s.mu.Lock()
 	status := FlowStatus{Mode: s.flowModeLocked(), Days: s.flowDaysLocked(), MaxRows: MaxFlowRows}
 	s.mu.Unlock()
-	rows, oldest, err := s.db.Q().FlowStats()
+	var rows int
+	var oldest int64
+	err := s.db.Tx(func(tx *store.Tx) error {
+		var err error
+		rows, oldest, err = tx.FlowStats()
+		return err
+	})
 	if err != nil {
 		return FlowStatus{}, err
 	}

@@ -57,6 +57,22 @@ async function submit() {
         : '/servers'
     router.replace(safeNext)
   } catch (e) {
+    if (e instanceof ApiError && e.code === 'use_vip' && typeof e.data.vip_url === 'string' && e.data.vip_url) {
+      try {
+        const parsed = new URL(e.data.vip_url)
+        if (
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !parsed.username &&
+          !parsed.password &&
+          parsed.origin !== window.location.origin
+        ) {
+          window.location.replace(`${parsed.origin}${route.fullPath}`)
+          return
+        }
+      } catch {
+        // Ignore malformed vip_url and show error message below.
+      }
+    }
     if (e instanceof ApiError && e.code === 'otp_required') {
       needsCode.value = true
       rememberDays.value = typeof e.data.remember_days === 'number' ? e.data.remember_days : 0

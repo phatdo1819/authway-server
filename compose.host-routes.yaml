@@ -32,7 +32,7 @@ services:
 
   host-routes:
     # the image of authway-server, built by it: nothing to pull
-    image: authway-server:latest
+    image: ${AUTHWAY_IMAGE:-authway-server:latest}
     pull_policy: never
     container_name: authway-host-routes
     command: host-routes

@@ -7,7 +7,7 @@
 #                                        new WireGuard servers, each one can have another
 #   AUTHWAY_UI_ADDRESS=192.168.1.10    the address of the host in the local network: the web UI only there (an IPv6
 #                                      address of the host works too, one address)
-#   AUTHWAY_VERSION=0.5.0+abc1234      what the web UI shows, to tell builds apart (the version of the source if empty)
+#   AUTHWAY_VERSION=0.6.0+abc1234      what the web UI shows, to tell builds apart (the version of the source if empty)
 #   TZ=Europe/Rome                     the time zone of the log and of the System page (UTC if empty)
 #   AUTHWAY_SECRETS_KEY=<base64>       the key that encrypts the secrets in the database (the private keys, the
 #                                      authenticators, the password of Active Directory): 32 random bytes in base64,
@@ -20,7 +20,7 @@ services:
       context: .
       args:
         VERSION: ${AUTHWAY_VERSION:-}
-    image: authway-server:latest
+    image: ${AUTHWAY_IMAGE:-authway-server:latest}
     container_name: authway-server
     restart: unless-stopped
     # only what it needs: the WireGuard interfaces and the nftables rules of the gate, inside the network of the
@@ -49,6 +49,14 @@ services:
       # the key of the secrets in the database: prefer compose.secrets.yaml (AUTHWAY_SECRETS_KEY_FILE) so the key
       # does not appear in container environment metadata (`docker inspect`); AUTHWAY_SECRETS_KEY is kept for upgrades
       AUTHWAY_SECRETS_KEY: ${AUTHWAY_SECRETS_KEY:-}
+      # optional native Warm-Standby Active-Passive HA replication (see docs/high-availability.md)
+      AUTHWAY_HA_PEER: ${AUTHWAY_HA_PEER:-}
+      AUTHWAY_HA_SECRET: ${AUTHWAY_HA_SECRET:-}
+      AUTHWAY_HA_ROLE: ${AUTHWAY_HA_ROLE:-auto}
+      AUTHWAY_HA_INTERVAL: ${AUTHWAY_HA_INTERVAL:-10s}
+      AUTHWAY_HA_TLS_FINGERPRINT: ${AUTHWAY_HA_TLS_FINGERPRINT:-}
+      AUTHWAY_HA_VIP: ${AUTHWAY_HA_VIP:-}
+      AUTHWAY_HA_VIP_ONLY: ${AUTHWAY_HA_VIP_ONLY:-true}
     ports:
       # one UDP port for each WireGuard server: 51820 for the first, 51821 for the second... Over IPv4 and IPv6
       - "51820-51829:51820-51829/udp"

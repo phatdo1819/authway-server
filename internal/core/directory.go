@@ -432,7 +432,7 @@ func (s *Service) runDirectory(ctx context.Context) {
 			// a sync that failed is tried again sooner
 			every = min(every, MinSyncMinutes)
 		}
-		due := settings.Enabled && s.now().Sub(s.directorySynced) >= time.Duration(every)*time.Minute
+		due := s.haActive() && settings.Enabled && s.now().Sub(s.directorySynced) >= time.Duration(every)*time.Minute
 		s.mu.Unlock()
 		if due {
 			s.SyncDirectory(Actor{Username: DirectoryActor}, 0)

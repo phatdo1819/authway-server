@@ -496,6 +496,7 @@ func (s *Service) Restore(by Actor, password string, data []byte, passphrase str
 			"public_host": plan.settings.PublicHost, "password_policy": string(policy), "require_admin_mfa": mfa,
 			"enroll_hours": hours, "history_days": days, metaRememberDays: remember, metaDirectory: directorySettings,
 			"flow_logs": plan.settings.FlowLogs, "flow_days": flowDays, metaInternalDomains: domains,
+			metaAdminSessions: "",
 		} {
 			if err := tx.SetMeta(key, value); err != nil {
 				return err

@@ -380,6 +380,152 @@ export interface SystemDisk {
   inodes_free: number
 }
 
+export interface SystemHA {
+  mode: string
+  role: string
+  peer_url: string
+  in_sync: boolean
+  last_sync_at: number
+  last_sync_error: string
+  apply_error?: string
+  split_brain: boolean
+  servers?: number
+  users?: number
+  peers?: number
+  sessions?: number
+  admins?: number
+}
+
+export interface ResourceCounts {
+  servers: number
+  users: number
+  peers: number
+  sessions: number
+  admins: number
+}
+
+export interface HAEvent {
+  at: number
+  kind: 'role' | 'sync' | 'error' | 'split_brain' | 'config'
+  message: string
+}
+
+export interface HAPeerSummary {
+  reachable: boolean
+  role?: string
+  in_sync: boolean
+  healthy: boolean
+  hash?: string
+  counts?: ResourceCounts
+  cert_fingerprint?: string
+  seq?: number
+  last_sync_at?: number
+  apply_error?: string
+  upgrade?: NodeUpgradeStatus
+}
+
+export interface NodeUpgradeStatus {
+  ready: boolean
+  repo?: string
+  id?: string
+  phase?: string
+  tag?: string
+  image?: string
+  started_at?: number
+  updated_at?: number
+  message?: string
+  error?: string
+}
+
+export interface ReleaseInfo {
+  current_version?: string
+  latest_version?: string
+  latest_tag?: string
+  update_available: boolean
+  release_url?: string
+  release_name?: string
+  release_notes?: string
+  published_at?: string
+  checked_at?: number
+  error?: string
+}
+
+export interface ClusterUpgradeStatus {
+  id?: string
+  phase: string
+  tag?: string
+  started_at?: number
+  updated_at?: number
+  message?: string
+  error?: string
+  local: NodeUpgradeStatus
+  peer?: NodeUpgradeStatus
+  release?: ReleaseInfo
+}
+
+export interface HAUpgradeInput {
+  tag: string
+}
+
+export interface HAStatus {
+  enabled: boolean
+  source?: 'off' | 'environment' | 'ui'
+  mode: string
+  role: string
+  self_url?: string
+  peer_url: string
+  interval_seconds: number
+  tls_fingerprint?: string
+  vip_host?: string
+  vip_only: boolean
+  vip_alive: boolean
+  has_secret: boolean
+  role_file?: string
+  in_sync: boolean
+  last_sync_at: number
+  last_sync_error: string
+  last_hash?: string
+  seq?: number
+  epoch?: string
+  bundle_bytes?: number
+  apply_error?: string
+  split_brain: boolean
+  local_counts: ResourceCounts
+  cert_fingerprint?: string
+  secrets_encrypted: boolean
+  peer_warning?: string
+  peer?: HAPeerSummary
+  events?: HAEvent[]
+}
+
+export interface HAConfigInput {
+  enabled: boolean
+  self_url?: string
+  peer_url: string
+  secret?: string
+  mode: 'auto' | 'active' | 'passive'
+  interval_seconds: number
+  tls_fingerprint?: string
+  vip_host?: string
+  vip_only: boolean
+  clear_secret?: boolean
+}
+
+export interface HAPairInput extends HAConfigInput {
+  peer_username?: string
+  peer_password?: string
+  peer_code?: string
+}
+
+export interface HATestResult {
+  ok: boolean
+  duration_ms: number
+  error?: string
+  conflict?: boolean
+  unauthorized?: boolean
+  peer?: HAPeerSummary
+}
+
 export interface SystemSnapshot {
   at: number
   // made up: the server doesn't run on Linux
@@ -426,6 +572,7 @@ export interface SystemSnapshot {
   // null without HTTPS, behind a reverse proxy
   // fingerprint: the SHA-256 of the certificate as browsers show it, AB:CD:...
   certificate: { not_after: number; self_signed: boolean; names: string[]; fingerprint: string; error: string } | null
+  ha?: SystemHA | null
   checks: SystemCheck[]
 }
 
@@ -465,6 +612,12 @@ export interface Status {
   host_changes: HostAddressChange[]
   // what's wrong with Active Directory, null when nothing
   directory: DirectoryAlert | null
+  ha_role?: 'active' | 'passive' | string
+  ha_peer_url?: string
+  ha_split_brain?: boolean
+  latest_version?: string
+  update_available?: boolean
+  release_url?: string
 }
 
 // the warning about Active Directory at the top of the pages
@@ -777,6 +930,14 @@ export const api = {
     json<SystemHistory>('GET', `/system/history?range=${seconds}${since ? `&since=${since}` : ''}`),
   // the warnings and the errors, or all the latest lines
   systemLog: (all = false) => json<LogEntry[]>('GET', `/system/log${all ? '?level=all' : ''}`),
+  ha: () => json<HAStatus>('GET', '/ha'),
+  saveHA: (input: HAConfigInput) => json<HAStatus>('PUT', '/ha', input),
+  pairHA: (input: HAPairInput) => json<HAStatus>('POST', '/ha/pair', input),
+  testHA: (input: HAConfigInput) => json<HATestResult>('POST', '/ha/test', input),
+  syncHANow: () => json<HAStatus>('POST', '/ha/sync-now', {}),
+  haUpgradeStatus: () => json<ClusterUpgradeStatus>('GET', '/ha/upgrade-status'),
+  checkHAUpgrade: () => json<ClusterUpgradeStatus>('POST', '/ha/upgrade-check'),
+  startHAUpgrade: (input: HAUpgradeInput) => json<ClusterUpgradeStatus>('POST', '/ha/upgrade-cluster', input),
   settings: () => json<Settings>('GET', '/settings'),
   saveSettings: (settings: Partial<Settings>) => json<Settings>('PUT', '/settings', settings),
   // the file of a backup: the whole configuration, sealed with the passphrase

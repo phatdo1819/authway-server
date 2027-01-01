@@ -189,6 +189,80 @@ func (c *certificates) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return c.pair, nil
 }
 
+// export returns the PEM-encoded certificate and private key currently on disk (or in memory).
+func (c *certificates) export() ([]byte, []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	certPath, keyPath := c.paths()
+	certPEM, err1 := os.ReadFile(certPath)
+	keyPEM, err2 := os.ReadFile(keyPath)
+	if err1 == nil && err2 == nil {
+		return certPEM, keyPEM
+	}
+	return nil, nil
+}
+
+// replace validates and atomically installs a replicated certificate pair, immediately activating it in memory.
+func (c *certificates) replace(certPEM, keyPEM []byte) error {
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if stampOf(certPEM, keyPEM) == c.stamp {
+		return nil
+	}
+	if err := os.MkdirAll(c.dir, 0o700); err != nil {
+		return err
+	}
+	certPath, keyPath := c.paths()
+	if err := os.WriteFile(keyPath+pendingSuffix, keyPEM, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(certPath+pendingSuffix, certPEM, 0o644); err != nil {
+		os.Remove(keyPath + pendingSuffix)
+		return err
+	}
+	keyBackup := keyPath + ".prev"
+	os.Remove(keyBackup)
+	hadKeyBackup := false
+	if err := os.Rename(keyPath, keyBackup); err == nil {
+		hadKeyBackup = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		os.Remove(keyPath + pendingSuffix)
+		os.Remove(certPath + pendingSuffix)
+		return err
+	}
+	if err := os.Rename(keyPath+pendingSuffix, keyPath); err != nil {
+		if hadKeyBackup {
+			_ = os.Rename(keyBackup, keyPath)
+		}
+		os.Remove(keyPath + pendingSuffix)
+		os.Remove(certPath + pendingSuffix)
+		return err
+	}
+	if err := os.Rename(certPath+pendingSuffix, certPath); err != nil {
+		if hadKeyBackup {
+			_ = os.Rename(keyBackup, keyPath)
+		}
+		os.Remove(certPath + pendingSuffix)
+		return err
+	}
+	if hadKeyBackup {
+		os.Remove(keyBackup)
+	}
+	c.pair, c.leaf = &pair, leaf
+	c.stamp = stampOf(certPEM, keyPEM)
+	c.err = ""
+	c.log.Info("replicated certificate of the web UI loaded", "sha256", fingerprintOf(leaf))
+	return nil
+}
+
 // Run reads the files every minute: a renewal and a new pair don't wait for a handshake
 func (c *certificates) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)

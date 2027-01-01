@@ -156,7 +156,26 @@ type Snapshot struct {
 	Conntrack   Conntrack `json:"conntrack"`
 	// nil without HTTPS
 	Certificate *CertificateView `json:"certificate"`
-	Checks      []Check          `json:"checks"`
+	// nil when HA replication is not configured
+	HA     *HAView `json:"ha,omitempty"`
+	Checks []Check `json:"checks"`
+}
+
+// HAView summarizes Active-Passive Warm-Standby replication for the System overview.
+type HAView struct {
+	Mode          string `json:"mode"`
+	Role          string `json:"role"`
+	PeerURL       string `json:"peer_url"`
+	InSync        bool   `json:"in_sync"`
+	LastSyncAt    int64  `json:"last_sync_at"`
+	LastSyncError string `json:"last_sync_error"`
+	ApplyError    string `json:"apply_error,omitempty"`
+	SplitBrain    bool   `json:"split_brain"`
+	Servers       int    `json:"servers"`
+	Users         int    `json:"users"`
+	Peers         int    `json:"peers"`
+	Sessions      int    `json:"sessions"`
+	Admins        int    `json:"admins"`
 }
 
 type CertificateView struct {
@@ -465,6 +484,25 @@ type State struct {
 	Secrets *SecretsState
 	// the names in the access rules, nil when no enabled peer of a server with networks has any
 	Names *NamesState
+	// high availability replication state, nil when HA is disabled
+	HA *HAState
+}
+
+// HAState is the current replication state passed into system checks.
+type HAState struct {
+	Mode          string
+	Role          string
+	PeerURL       string
+	InSync        bool
+	LastSyncAt    time.Time
+	LastSyncError string
+	ApplyError    string
+	SplitBrain    bool
+	Servers       int
+	Users         int
+	Peers         int
+	Sessions      int
+	Admins        int
 }
 
 // NamesState is what the names in the access rules may open.
@@ -590,6 +628,19 @@ func (m *Monitor) Snapshot(state State) Snapshot {
 			view.Received, view.Sent = rate[0], rate[1]
 		}
 		snapshot.Interfaces = append(snapshot.Interfaces, view)
+	}
+	if state.HA != nil {
+		var lastUnix int64
+		if !state.HA.LastSyncAt.IsZero() {
+			lastUnix = state.HA.LastSyncAt.Unix()
+		}
+		snapshot.HA = &HAView{
+			Mode: state.HA.Mode, Role: state.HA.Role, PeerURL: state.HA.PeerURL,
+			InSync: state.HA.InSync, LastSyncAt: lastUnix,
+			LastSyncError: state.HA.LastSyncError, ApplyError: state.HA.ApplyError, SplitBrain: state.HA.SplitBrain,
+			Servers: state.HA.Servers, Users: state.HA.Users, Peers: state.HA.Peers,
+			Sessions: state.HA.Sessions, Admins: state.HA.Admins,
+		}
 	}
 	snapshot.Checks = checks(snapshot, state, readErr, m.opts.Log, now)
 	return snapshot

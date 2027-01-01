@@ -206,6 +206,13 @@ type Status struct {
 	HostChanges []HostAddressChange `json:"host_changes"`
 	// what's wrong with Active Directory; nil when nothing
 	Directory *DirectoryAlert `json:"directory"`
+	// populated when Warm-Standby HA replication is enabled
+	HARole          string `json:"ha_role,omitempty"`
+	HAPeerURL       string `json:"ha_peer_url,omitempty"`
+	HASplitBrain    bool   `json:"ha_split_brain,omitempty"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available,omitempty"`
+	ReleaseURL      string `json:"release_url,omitempty"`
 }
 
 func sessionView(session store.Session) *SessionView {
@@ -649,17 +656,18 @@ func (s *Service) Alerts(peerID int64, limit int) ([]AlertView, error) {
 
 func (s *Service) Status() (Status, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	q := s.db.Q()
 	status := Status{ApplyError: s.applyError, LoginPort: s.opts.LoginPort, Version: s.opts.Version,
 		HostChanges: s.hostChangesLocked(), Directory: s.directoryAlertLocked()}
 	servers, err := q.Servers()
 	if err != nil {
+		s.mu.Unlock()
 		return status, err
 	}
 	status.Servers = len(servers)
 	peers, err := q.Peers(0)
 	if err != nil {
+		s.mu.Unlock()
 		return status, err
 	}
 	status.Peers = len(peers)
@@ -670,8 +678,21 @@ func (s *Service) Status() (Status, error) {
 	}
 	sessions, err := q.OpenSessions()
 	if err != nil {
+		s.mu.Unlock()
 		return status, err
 	}
 	status.Sessions = len(sessions)
+	s.mu.Unlock()
+
+	if st := s.HAStatus(); st.Enabled {
+		status.HARole = st.Role
+		status.HAPeerURL = st.PeerURL
+		status.HASplitBrain = st.SplitBrain
+	}
+	if rel := s.LatestReleaseCached(); rel != nil && rel.UpdateAvailable {
+		status.LatestVersion = rel.LatestVersion
+		status.UpdateAvailable = true
+		status.ReleaseURL = rel.ReleaseURL
+	}
 	return status, nil
 }

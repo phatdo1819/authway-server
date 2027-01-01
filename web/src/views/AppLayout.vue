@@ -172,11 +172,74 @@ async function logout() {
             <AppIcon name="logout" :size="18" />Log out
           </button>
         </div>
-        <p v-if="status?.version" class="mt-2 px-2 text-xs text-slate-400 dark:text-slate-500">Authway Server {{ status.version }}</p>
+        <div v-if="status?.version" class="mt-2 flex flex-wrap items-center justify-between gap-1.5 px-2 text-xs text-slate-400 dark:text-slate-500">
+          <span>Authway Server {{ status.version }}</span>
+          <RouterLink
+            v-if="status.update_available && status.latest_version && isAdmin()"
+            :to="{ name: 'settings', query: { tab: 'updates' } }"
+            class="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-200 dark:bg-sky-500/20 dark:text-sky-300 dark:hover:bg-sky-500/30"
+          >
+            Update {{ status.latest_version }}
+          </RouterLink>
+        </div>
       </div>
     </nav>
 
     <main class="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
+      <UiNotice v-if="status?.ha_split_brain" tone="error" title="HA split-brain detected" class="mb-6">
+        <p>
+          Both this node and <span class="font-mono">{{ status.ha_peer_url }}</span> report the Active role. Replication is
+          paused automatically to protect the database until only one node holds the Virtual IP.
+        </p>
+        <p class="mt-1.5">
+          <RouterLink :to="{ name: 'system', query: { tab: 'ha' } }" class="font-medium underline underline-offset-2">
+            Open System › High Availability
+          </RouterLink>
+        </p>
+      </UiNotice>
+      <UiNotice
+        v-else-if="status?.ha_role === 'passive'"
+        tone="warning"
+        title="Warm-Standby Passive node (replica)"
+        class="mb-6"
+      >
+        <p>
+          Make everyday VPN, user, peer, and setting changes on the Active node (through your Virtual IP) rather than directly
+          here — changes made directly on a Passive node are overwritten by replication from
+          <span class="font-mono">{{ status.ha_peer_url }}</span>. If the Active node is offline, open
+          <strong>System › High Availability</strong> to use <strong>Promote to Active</strong>.
+        </p>
+        <p class="mt-1.5">
+          <RouterLink :to="{ name: 'system', query: { tab: 'ha' } }" class="font-medium underline underline-offset-2">
+            Open System › High Availability
+          </RouterLink>
+        </p>
+      </UiNotice>
+      <UiNotice
+        v-if="status?.update_available && status.latest_version && isAdmin() && !(route.name === 'settings' && route.query.tab === 'updates')"
+        tone="info"
+        :title="`New version ${status.latest_version} available`"
+        class="mb-6"
+      >
+        <p>
+          Authway Server <span class="font-mono">{{ status.latest_version }}</span> is published on GitHub Releases
+          (currently running <span class="font-mono">{{ status.version }}</span>).
+        </p>
+        <p class="mt-1.5 flex flex-wrap items-center gap-4">
+          <RouterLink :to="{ name: 'settings', query: { tab: 'updates' } }" class="font-medium underline underline-offset-2">
+            Open Settings › Updates to upgrade
+          </RouterLink>
+          <a
+            v-if="status.release_url"
+            :href="status.release_url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-medium underline underline-offset-2"
+          >
+            View release notes
+          </a>
+        </p>
+      </UiNotice>
       <UiNotice v-if="status?.apply_error" tone="error" title="The configuration couldn't be applied" class="mb-6">
         <p class="break-words">{{ status.apply_error }}</p>
         <p class="mt-1">Authway Server retries every few seconds. Check the container log for details.</p>

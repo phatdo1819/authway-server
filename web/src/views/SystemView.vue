@@ -19,18 +19,21 @@ import UiBadge from '../components/UiBadge.vue'
 import UiButton from '../components/UiButton.vue'
 import UiHelp from '../components/UiHelp.vue'
 import UiNotice from '../components/UiNotice.vue'
-import { dateTime, errorMessage, formatBytes, formatPercent, formatRate, uptime } from '../format'
+import { ago, dateTime, errorMessage, formatBytes, formatPercent, formatRate, uptime } from '../format'
 import { every } from '../polling'
+import { isAdmin } from '../state'
+import HaSection from './system/HaSection.vue'
 
 // The System page: the checks of what goes wrong most, the resources of the host and of Authway Server, their
 // history, the network interfaces, the disks and the latest lines of the log, in tabs. The snapshot is read again
 // every 5 seconds; the history and the log only while their tab is open.
-type Tab = 'overview' | 'history' | 'network' | 'host' | 'log'
+type Tab = 'overview' | 'history' | 'network' | 'host' | 'ha' | 'log'
 const tabs: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'history', label: 'History' },
   { id: 'network', label: 'Network' },
   { id: 'host', label: 'Host' },
+  { id: 'ha', label: 'High Availability' },
   { id: 'log', label: 'Log' },
 ]
 const ranges = [
@@ -123,6 +126,16 @@ function tick() {
   }
 }
 
+watch(
+  () => route.query.tab,
+  (val) => {
+    if (tabs.some((entry) => entry.id === val)) {
+      tab.value = val as Tab
+    } else if (!val) {
+      tab.value = 'overview'
+    }
+  },
+)
 watch(tab, (now) => {
   router.replace({ query: { ...route.query, tab: now === 'overview' ? undefined : now } })
   if (now === 'history') {
@@ -153,6 +166,14 @@ const tabAlert = computed<Partial<Record<Tab, 'red' | 'amber'>>>(() => {
   const logCheck = checks.value.find((check) => check.id === 'log')
   if (logCheck && (logCheck.status === 'error' || logCheck.status === 'warning')) {
     alerts.log = logCheck.status === 'error' ? 'red' : 'amber'
+  }
+  const haSnap = snapshot.value?.ha
+  if (haSnap) {
+    if (haSnap.split_brain || haSnap.last_sync_error || haSnap.apply_error) {
+      alerts.ha = 'red'
+    } else if (!haSnap.in_sync) {
+      alerts.ha = 'amber'
+    }
   }
   return alerts
 })
@@ -454,6 +475,31 @@ const certificateText = computed(() => {
           <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ formatRate(uplink.received) }} received</p>
           <p class="text-xs text-slate-500 dark:text-slate-400">{{ formatRate(uplink.sent) }} sent</p>
         </div>
+        <div v-if="snapshot?.ha" :class="[card, 'p-4']">
+          <p class="text-sm text-slate-500 dark:text-slate-400">HA Warm-Standby</p>
+          <p class="mt-1 flex items-center gap-2 text-2xl font-semibold capitalize">
+            {{ snapshot.ha.role }}
+            <UiBadge
+              :tone="snapshot.ha.split_brain || snapshot.ha.last_sync_error || snapshot.ha.apply_error ? 'red' : snapshot.ha.in_sync ? 'green' : 'amber'"
+              dot
+            >
+              {{ snapshot.ha.split_brain ? 'Split-brain' : snapshot.ha.last_sync_error ? 'Sync error' : snapshot.ha.apply_error ? 'Apply error' : snapshot.ha.in_sync ? 'In sync' : 'Pending' }}
+            </UiBadge>
+          </p>
+          <p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+            {{ snapshot.ha.servers ?? 0 }} servers · {{ snapshot.ha.users ?? 0 }} users · {{ snapshot.ha.peers ?? 0 }} peers
+          </p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">
+            {{ snapshot.ha.last_sync_at ? `Synced ${ago(snapshot.ha.last_sync_at)}` : 'Not synced yet' }}
+          </p>
+          <button
+            type="button"
+            class="mt-1.5 inline-block text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
+            @click="tab = 'ha'"
+          >
+            Sync status &amp; details ›
+          </button>
+        </div>
         <div :class="[card, 'p-4']">
           <p class="text-sm text-slate-500 dark:text-slate-400">Up for</p>
           <p class="mt-1 text-2xl font-semibold">{{ uptime(host.uptime) }}</p>
@@ -710,8 +756,25 @@ const certificateText = computed(() => {
               <dd class="min-w-0 text-right font-mono text-xs break-all">{{ snapshot.certificate.fingerprint }}</dd>
             </div>
           </dl>
+          <button
+            v-if="isAdmin()"
+            type="button"
+            class="mt-3 inline-block text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
+            @click="router.push({ name: 'settings', query: { tab: 'updates' } })"
+          >
+            Check or manage updates ›
+          </button>
         </section>
       </div>
+    </div>
+
+    <div
+      v-else-if="tab === 'ha'"
+      id="system-panel-ha"
+      role="tabpanel"
+      aria-labelledby="system-tab-ha"
+    >
+      <HaSection :active="tab === 'ha'" />
     </div>
 
     <!-- the log -->

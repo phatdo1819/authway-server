@@ -52,7 +52,7 @@ Usage: sudo ./install.sh [options]
   --host-routes        turn on the routed servers through the Docker host (compose.host-routes.yaml)
   --no-host-routes     turn them off
   --dir DIR            the install folder: /opt/authway-server, or the folder of the Authway Server that runs
-  --image REF          use a published image instead of building one: ghcr.io/phatdo1819/authway-server:0.5.0
+  --image REF          use a published image instead of building one: ghcr.io/phatdo1819/authway-server:0.6.0
   --repo URL           get the source with git from there, when the script doesn't run from a copy of it
   --ref REF            the branch or tag of --repo
   --no-docker-install  stop instead of installing Docker when it's missing
@@ -480,15 +480,21 @@ if [ "$(cd "$SRC" && pwd -P)" != "$(cd "$DIR" && pwd -P)" ]; then
 		[ -e "$entry" ] || continue
 		name=$(basename "$entry")
 		case "$name" in
-		.git | data | .env | compose.override.yaml | secrets-key) continue ;;
+		.git | data | .env | ha.env | compose.override.yaml | secrets-key) continue ;;
 		esac
 		rm -rf "${DIR:?}/$name"
 	done
-	tar -C "$SRC" --exclude=./.git --exclude=./data --exclude=./.env --exclude=./compose.override.yaml \
+	tar -C "$SRC" --exclude=./.git --exclude=./data --exclude=./.env --exclude=./ha.env --exclude=./compose.override.yaml \
 		--exclude=./secrets-key --exclude=./secrets-key.new \
 		--exclude=./web/node_modules --exclude=./internal/admin/ui/dist --exclude='*.exe' -cf - . |
 		tar -C "$DIR" --no-same-owner -xf -
 	chmod +x "$DIR/install.sh" "$DIR"/scripts/*.sh 2>/dev/null || true
+	# Keepalived enable_script_security requires root ownership and no group/other write bits on scripts and parent dirs.
+	chmod go-w "$DIR" "$DIR/deploy" "$DIR/deploy/ha" 2>/dev/null || true
+	chmod 750 "$DIR"/deploy/ha/*.sh 2>/dev/null || true
+	if ! chown root:root "$DIR" "$DIR/deploy" "$DIR/deploy/ha" "$DIR"/deploy/ha/*.sh 2>/dev/null; then
+		warn "Could not chown HA scripts to root:root; keepalived enable_script_security requires root ownership."
+	fi
 	info "Copied to $DIR"
 else
 	info "Installing in place, in $DIR"

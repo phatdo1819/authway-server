@@ -424,6 +424,10 @@ const messages: Record<string, string> = {
   same: 'Choose a password different from the current one.',
   wrong_code: "Wrong code. Make sure the phone's clock is correct, then enter the latest code.",
   invalid_otp: "That code doesn't match. Make sure the phone's clock is correct, then enter the current code.",
+  otp_required: 'Enter the 6-digit authenticator code for this account.',
+  forbidden: 'This account does not have Administrator permissions.',
+  too_many_attempts: 'Too many failed login attempts on the peer node. Wait a moment and try again.',
+  unreachable: 'Could not reach the peer node at this URL.',
   no_otp: 'This user no longer has an authenticator.',
   otp_in_use: 'This authenticator is already in use.',
   own_account: "You can't change this on your own account.",
@@ -480,6 +484,12 @@ export function errorMessage(error: unknown): string {
       return 'Setup took longer than 10 minutes. Start again.'
     case 'directory_off':
       return 'Turn on Active Directory sync and save first.'
+    case 'ha_conflict':
+      return 'Only the Active node can push HA replication snapshots.'
+    case 'passive_node':
+      return 'This node is Warm-Standby Passive (read-only). Make changes on the Active node through the Virtual IP.'
+    case 'use_vip':
+      return 'HA mode requires logging in through the cluster Virtual IP.'
     default:
       return 'Something went wrong. Try again.'
   }

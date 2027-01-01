@@ -258,13 +258,39 @@ func (t *Tx) sealColumn(sec *secrets, name string) (int, error) {
 
 // SecretsEncrypted says whether the secrets of the database are encrypted.
 func (s *Store) SecretsEncrypted() bool {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	return s.secrets != nil
+}
+
+// SealValue encrypts a configuration secret (such as ha-config.json's shared HA secret) using the active
+// database secrets key, returning value unchanged if database encryption is not enabled.
+func (s *Store) SealValue(value, purpose string) string {
+	s.dbMu.RLock()
+	sec := s.secrets
+	s.dbMu.RUnlock()
+	return sec.seal(value, purpose)
+}
+
+// OpenValue decrypts a value sealed by SealValue, returning plaintext values unchanged for compatibility.
+func (s *Store) OpenValue(value, purpose string) (string, error) {
+	s.dbMu.RLock()
+	sec := s.secrets
+	s.dbMu.RUnlock()
+	return sec.open(value, purpose)
 }
 
 // PlainCopies is the copies of the database that keep its secrets unencrypted, still there: the names of their
 // folders, next to the database. They're the ones found at the first encryption.
 func (s *Store) PlainCopies() []string {
-	text, err := s.Q().Meta(metaPlainCopies)
+	s.dbMu.RLock()
+	if s.db == nil {
+		s.dbMu.RUnlock()
+		return nil
+	}
+	tx := &Tx{q: s.db, secrets: s.secrets}
+	text, err := tx.Meta(metaPlainCopies)
+	s.dbMu.RUnlock()
 	if err != nil || text == "" {
 		return nil
 	}

@@ -53,8 +53,9 @@ router.beforeEach(async (to) => {
 
 setUnauthorizedHandler(() => {
   session.me = null
-  if (router.currentRoute.value.name !== 'login') {
-    router.push({ name: 'login' })
+  const cur = router.currentRoute.value
+  if (cur.name !== 'login') {
+    router.push({ name: 'login', query: cur.fullPath && cur.fullPath !== '/servers' ? { next: cur.fullPath } : {} })
   }
 })
 

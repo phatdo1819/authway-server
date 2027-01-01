@@ -448,6 +448,27 @@ func checks(s Snapshot, state State, readErr string, log *LogRing, now time.Time
 		}
 	}
 
+	if h := state.HA; h != nil {
+		roleLabel := capitalize(h.Role)
+		switch {
+		case h.SplitBrain:
+			add("ha", CheckError, "HA split-brain prevented ("+roleLabel+")",
+				"Both this node and "+h.PeerURL+" report Active role. Replication is paused until only one node holds the VIP.")
+		case h.LastSyncError != "":
+			add("ha", CheckError, "HA replication error ("+roleLabel+")",
+				h.LastSyncError+". Peer: "+h.PeerURL+".")
+		case !h.InSync:
+			add("ha", CheckWarning, "HA standby not yet synchronized ("+roleLabel+")",
+				"Waiting for replication with "+h.PeerURL+".")
+		default:
+			detail := "Peer: " + h.PeerURL + "."
+			if !h.LastSyncAt.IsZero() {
+				detail = "Last synced " + ageText(max(0, now.Sub(h.LastSyncAt))) + " ago with " + h.PeerURL + "."
+			}
+			add("ha", CheckOK, "HA Warm-Standby synchronized ("+roleLabel+")", detail)
+		}
+	}
+
 	if count, latest := log.Errors(now.Add(-time.Hour)); count == 0 {
 		add("log", CheckOK, "No errors in the log in the last hour", "")
 	} else {

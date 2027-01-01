@@ -35,6 +35,18 @@ func (s *Service) System() (system.Snapshot, error) {
 		return system.Snapshot{}, err
 	}
 	state.Secrets = &system.SecretsState{Encrypted: s.db.SecretsEncrypted(), PlainCopies: s.db.PlainCopies()}
+	if st := s.HAStatus(); st.Enabled {
+		hs := &system.HAState{
+			Mode: st.Mode, Role: st.Role, PeerURL: st.PeerURL,
+			InSync: st.InSync, LastSyncError: st.LastSyncError, ApplyError: st.ApplyError, SplitBrain: st.SplitBrain,
+			Servers: st.LocalCounts.Servers, Users: st.LocalCounts.Users, Peers: st.LocalCounts.Peers,
+			Sessions: st.LocalCounts.Sessions, Admins: st.LocalCounts.Admins,
+		}
+		if st.LastSyncAt != 0 {
+			hs.LastSyncAt = time.Unix(st.LastSyncAt, 0)
+		}
+		state.HA = hs
+	}
 	if status, err := s.FlowStatus(); err == nil && status.Mode != FlowsOff {
 		state.Flows = &system.FlowsState{Mode: status.Mode, Days: status.Days, Recording: status.Recording, Error: status.Error,
 			Bytes: status.Bytes, Lost: status.Lost, Dropped: status.Dropped, Rows: status.Rows, MaxRows: status.MaxRows}

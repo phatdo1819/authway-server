@@ -141,6 +141,7 @@ required). Without `username`, both commands target the first Administrator acco
 | [IPv6](docs/ipv6.md) | IPv6 in the tunnels and on the Docker network |
 | [Active Directory](docs/active-directory.md) | Adding VPN users from an Active Directory group, with their Windows passwords |
 | [Routed servers](docs/routed-servers.md) | Letting the networks see the address of each peer: through the Docker host, or on macvlan, and switching between NAT and routed |
+| [High availability](docs/high-availability.md) | Warm-Standby Active-Passive failover between two hosts using `keepalived` and SQLite snapshot sync |
 | [Development](docs/development.md) | Building and testing the source |
 | [Design](docs/design.md) | How it works inside |
 

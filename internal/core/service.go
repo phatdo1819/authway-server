@@ -13,12 +13,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/phatdo1819/authway-server/internal/directory"
 	"github.com/phatdo1819/authway-server/internal/flows"
+	"github.com/phatdo1819/authway-server/internal/ha"
 	"github.com/phatdo1819/authway-server/internal/hostroute"
 	"github.com/phatdo1819/authway-server/internal/network"
 	"github.com/phatdo1819/authway-server/internal/store"
@@ -170,6 +172,8 @@ type Options struct {
 	Now       func() time.Time
 	// After runs f once d has passed, time.AfterFunc by default: the tests run it at once
 	After func(d time.Duration, f func())
+	// HA configures native Active-Passive Warm-Standby replication when non-nil and PeerURL is set.
+	HA *HAConfig
 }
 
 type Service struct {
@@ -186,8 +190,9 @@ type Service struct {
 	net     network.Network
 	log     *slog.Logger
 	now     func() time.Time
-	opts    Options
-	started time.Time
+	opts        Options
+	started     time.Time
+	activeSince atomic.Int64
 
 	applyError string
 	// set, but working less well: see network.Warning
@@ -258,6 +263,21 @@ type Service struct {
 	lookupsReset uint64
 	// the flow logs (see flowlog.go), with a lock of their own
 	flows *flowRecorder
+	// native Active-Passive Warm-Standby replication (see ha.go)
+	haMu          sync.RWMutex
+	haOpts        *HAConfig
+	ha            *haManager
+	haReload      chan struct{}
+	seenEnablesMu  sync.Mutex
+	seenEnables    map[string]time.Time
+	seenUpgradesMu sync.Mutex
+	seenUpgrades   map[string]time.Time
+	haUpgradeMu     sync.Mutex
+	haUpgrade       ha.ClusterUpgradeStatus
+	releaseMu       sync.Mutex
+	releaseCache    *ha.ReleaseInfo
+	releaseAt       time.Time
+	releaseFetching bool
 }
 
 // New ends the sessions that can't go on and applies the configuration.
@@ -299,6 +319,8 @@ func New(db *store.Store, net network.Network, opts Options) (*Service, error) {
 		usedCodes:      map[int64]map[uint64]time.Time{},
 		usedAdminCodes: map[int64]map[uint64]time.Time{},
 		pendingTOTP:    map[int64]pendingSecret{},
+		seenEnables:    map[string]time.Time{},
+		seenUpgrades:   map[string]time.Time{},
 		challenges:     challenges{},
 		mismatches:     map[int64]time.Time{},
 		after:          opts.After,
@@ -342,6 +364,10 @@ func New(db *store.Store, net network.Network, opts Options) (*Service, error) {
 		s.log.Warn("the stand-in addresses of internet names must be an IPv4 network from /8 to /24: the peers reach no internet name",
 			"stand_ins", opts.StandIns)
 	}
+	if err := s.initHA(); err != nil {
+		return nil, err
+	}
+	s.activeSince.Store(s.started.Unix())
 	s.applyLocked()
 	return s, nil
 }
@@ -416,6 +442,7 @@ func (s *Service) applyLocked() {
 		break
 	}
 	s.applyMu.Unlock()
+	s.haWakeLocked()
 }
 
 func (s *Service) stateLocked() (network.State, error) {
@@ -620,7 +647,9 @@ func (s *Service) eventLocked(event store.Event) {
 	event.At = s.now().Unix()
 	if err := s.db.Q().AddEvent(&event); err != nil {
 		s.log.Error("can't save an event", "kind", event.Kind, "error", err)
+		return
 	}
+	s.haWakeLocked()
 }
 
 // serverAddress is the address of the server in its tunnel network: the first one.
@@ -632,7 +661,7 @@ func serverAddress(tunnel netip.Prefix) netip.Addr {
 func lastAddress(prefix netip.Prefix) netip.Addr {
 	bytes := prefix.Masked().Addr().As4()
 	value := uint32(bytes[0])<<24 | uint32(bytes[1])<<16 | uint32(bytes[2])<<8 | uint32(bytes[3])
-	value |= uint32(1)<<(32-prefix.Bits()) - 1
+	value |= (uint32(1) << (32 - prefix.Bits())) - 1
 	return netip.AddrFrom4([4]byte{byte(value >> 24), byte(value >> 16), byte(value >> 8), byte(value)})
 }
 
